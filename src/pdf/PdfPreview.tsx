@@ -119,7 +119,7 @@ export function PdfPreview({ blob, loading, error, onPageCount, className = '', 
   return <div className={`pdf-preview ${className}`} aria-busy={updating} style={{ position: 'relative', width: '100%', minWidth: 0 }}>
     {shownError && <div role="alert" className="pdf-error" style={{ padding: 14, marginBottom: 14, color: '#9d4b50', background: '#fff3f2', borderRadius: 8 }}>排版遇到问题：{shownError}</div>}
     {!document && !shownError && <div className="pdf-placeholder" style={{ background: 'white', aspectRatio: '210 / 297', display: 'grid', placeItems: 'center', color: '#8a93a3', fontSize: 14 }}>{loading ? '正在排版你的简历…' : '简历预览'}</div>}
-    {document && updating && <span role="status" style={{ position:'absolute', top:8, right:8, zIndex:1, padding:'3px 8px', borderRadius:4, background:'#f5f6fb', color:'#525b70', fontSize:12 }}>正在更新预览…</span>}
+    {document && updating && <span className="preview-progress" role="status" style={{ position:'absolute', top:8, right:8, zIndex:1, padding:'3px 8px', borderRadius:4, background:'#f5f6fb', color:'#525b70', fontSize:12 }}>正在更新预览…</span>}
     {document && Array.from({ length: document.numPages }, (_, index) => <PdfPage key={index} document={document} number={index + 1} scale={scale} />)}
   </div>;
 }

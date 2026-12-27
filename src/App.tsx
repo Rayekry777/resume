@@ -3,7 +3,7 @@ import { ArrowDownToLine, ArrowRight, Check, ChevronLeft, ChevronRight, Code2, C
 import type { ResumeDocument, ResumeSnapshot, TemplateDefinition } from './model';
 import { getPresentationMode } from './model';
 import { applyResumeTemplate, getTemplate, matchesTemplate, templateCategories, TEMPLATES } from './templates';
-import { ConflictError, deleteResume, getResume, getSetting, getSnapshots, loadResumes, restoreResume, restoreSnapshot, saveResume, setSetting, subscribeChanges, toggleTemplateFavorite } from './lib/storage';
+import { ConflictError, deleteResume, purgeResume, getResume, getSetting, getSnapshots, loadResumes, restoreResume, restoreSnapshot, saveResume, setSetting, subscribeChanges, toggleTemplateFavorite } from './lib/storage';
 import { forgetExitDraft, readExitDraft, rememberExitDraft } from './lib/exitDraft';
 import { carrySourceStatus, exportMarkdown, parseMarkdown, readMarkdownFile } from './lib/markdown';
 import { ADDITIONAL_TEMPLATES, canonicalCatalogId } from './markdownTemplates';
@@ -20,7 +20,8 @@ const ResumeEditor = lazy(() => import('./components/ResumeEditor'));
 type Toast = { message: string; error: boolean };
 type TemplateMode = 'visual' | 'markdown';
 const allTemplates = [...TEMPLATES, ...ADDITIONAL_TEMPLATES];
-type RenameDialog = { id: string; name: string };
+type RenameDialog = { id: string; name: string; revision: number };
+type Removal = Pick<ResumeDocument, 'id' | 'revision' | 'title' | 'deletedAt'>;
 const formatDate = (timestamp: number) => new Date(timestamp).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 function downloadFile(blob: Blob, filename: string) { const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=filename;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),60000); }
 function cleanFilename(name: string) { return (name.trim() || '我的简历').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_'); }
@@ -80,7 +81,7 @@ export default function App() {
   }
   const [switchTemplates,setSwitchTemplates]=useState(false);
   const [rename,setRename]=useState<RenameDialog|null>(null);
-  const [deleteId,setDeleteId]=useState<string|null>(null);
+  const [removal,setRemoval]=useState<Removal|null>(null);
   const [historyOpen,setHistoryOpen]=useState(false);
   const [snapshots,setSnapshots]=useState<ResumeSnapshot[]>([]);
   const [storageInfo,setStorageInfo]=useState(false);
@@ -145,9 +146,9 @@ export default function App() {
     const destination=target==='editor'&&id?`#/edit/${id}`:target==='templates'?'#/templates':'#/';
     setNavigating(true);
     try{await flush();if(sequence!==navigateSequence.current)return;
-      if(target==='editor'&&id){const loaded=await getResume(id);await flush();if(sequence!==navigateSequence.current)return;const document=latest.current?.id===id?latest.current:loaded;if(!document||document.deletedAt){throw new Error('这份简历不在当前浏览器中，可从备份文件导入。');}latest.current=document;dirty.current=false;setActiveDocument(document);setSaveState('saved');setView('editor');}
+      if(target==='editor'&&id){const loaded=await getResume(id);await flush();if(sequence!==navigateSequence.current)return;const document=latest.current?.id===id?latest.current:loaded;if(!document||document.deletedAt){throw new Error('这份简历不在当前浏览器中，可从备份文件导入。');}latest.current=document;dirty.current=false;setActiveDocument(document);setSaveState('saved');setLibraryTab('resumes');setView('editor');}
       else{latest.current=null;setActiveDocument(null);dirty.current=false;setView(target==='editor'?'home':target);}
-      setPreview(null);setSwitchTemplates(false);setHistoryOpen(false);setRename(null);setDeleteId(null);setStorageInfo(false);setImportTextOpen(false);
+      setPreview(null);setSwitchTemplates(false);setHistoryOpen(false);setRename(null);setRemoval(null);setStorageInfo(false);setImportTextOpen(false);
       if(record&&destination!==currentRoute.current)window.history.pushState(null,'',destination);
       else if(!record&&window.location.hash!==destination)window.history.replaceState(null,'',destination);
       currentRoute.current=destination;
@@ -196,7 +197,17 @@ export default function App() {
       if(change.store==='resumes'&&change.key){
         const id=change.key;
         void getResume(id).then(updated=>{
-          if(alive&&updated)setDocuments(previous=>[updated,...previous.filter(d=>d.id!==id)].sort((a,b)=>b.updatedAt-a.updatedAt));
+          if(!alive)return;
+          setDocuments(previous=>{
+            const others=previous.filter(d=>d.id!==id);
+            if(!updated)return others;
+            const known=previous.find(d=>d.id===id);
+            if(known && known.revision>updated.revision)return previous;
+            return [updated,...others].sort((a,b)=>b.updatedAt-a.updatedAt);
+          });
+          if(latest.current?.id===id && (!updated || updated.revision>latest.current.revision)){
+            notify(updated&&!updated.deletedAt?'另一标签页已更新此简历。重新打开可查看新版，继续编辑将另存副本。':'另一标签页已删除此简历，请先备份当前内容。',true);
+          }
         }).catch(()=>{});
       }else if(change.store==='resumes'||change.store==='all')void refreshDocuments().catch(()=>{});
       if(change.store==='all'||(change.store==='settings'&&change.key==='favorites')){
@@ -255,26 +266,32 @@ export default function App() {
     const current=latest.current;
     const backupStartedAt=Date.now();
     let loadedEntireLibrary=true;
-    const all=await loadResumes(true).catch(()=>{
+    const all=single&&!saveFailed?[]:await loadResumes(true).catch(()=>{
       loadedEntireLibrary=false;
       return documents;
     });
     const stored=current?all.find(d=>d.id===current.id):undefined;
-    const savedCurrent=stored??current;
-    const toExport=single&&savedCurrent?[savedCurrent]:[...all];
+    const selected=saveFailed?stored:current;
+    const toExport=single ? (selected?[selected]:[]) : [...all];
     if(saveFailed&&current){
       const rescue={...structuredClone(current),id:crypto.randomUUID(),title:`${current.title || '我的简历'}（未保存草稿）`,revision:0,deletedAt:undefined};
       toExport.push(rescue);
     }else if(!stored&&current&&!toExport.some(d=>d.id===current.id))toExport.push(current);
     if(!toExport.length){notify('还没有需要备份的简历。');return;}
     const {exportBackup, exportBackupText}=await import('./lib/backup');
-    if(copy){await navigator.clipboard.writeText(await exportBackupText(toExport));}
+    if(copy){
+      if(!navigator.clipboard?.writeText)throw new Error('浏览器无法访问剪贴板，请下载备份。');
+      const content=await exportBackupText(toExport);
+      try { await navigator.clipboard.writeText(content); }
+      catch { throw new Error('未能复制到剪贴板，请下载备份。'); }
+    }
     else{const blob=await exportBackup(toExport);downloadFile(blob,`${single&&current?cleanFilename(current.title):'全部简历'}-${new Date().toISOString().slice(0,10)}.resume.zip`);}
-    if (!single && loadedEntireLibrary && !saveFailed) {
+    if (!single && loadedEntireLibrary && !saveFailed && !copy) {
       setLastBackup(backupStartedAt);
       await setSetting('lastBackupAt',backupStartedAt).catch(()=>{});
     }
-    notify(copy?'备份已复制。':'备份已生成。');
+    if(!loadedEntireLibrary || saveFailed)notify(saveFailed?'已打包未保存草稿，请妥善保管备份。':'读取本地数据失败，备份可能不完整。请重试。',true);
+    else notify(copy?'备份已复制。':'备份已生成。');
   });}
   async function markdownDownload(){const current=latest.current;if(!current)return;downloadFile(new Blob([exportMarkdown(current)],{type:'text/markdown;charset=utf-8'}),`${cleanFilename(current.title)}.md`);notify('Markdown 源码已导出；保留照片请使用可编辑备份。');}
   async function downloadDocument(document:ResumeDocument){await run('正在生成可编辑备份…',async()=>{const current=await getResume(document.id);if(!current)throw new Error('未找到这份简历，请刷新后重试。');const {exportBackup}=await import('./lib/backup');const blob=await exportBackup([current]);downloadFile(blob,`${cleanFilename(current.title)}.resume.zip`);notify('可编辑备份已下载。PDF 可在简历编辑器中直接导出。');});}
@@ -303,10 +320,10 @@ export default function App() {
 
   return <><div className="app-interactive" inert={!!busy||navigating} aria-busy={!!busy||navigating}>
     {view==='editor'&&activeDocument?<Suspense fallback={<div className="loading-screen" role="status"><LoaderCircle className="spin"/><p>正在准备本地编辑器…</p></div>}><ResumeEditor key={activeDocument.id} document={activeDocument} onUpdate={updateDocument} onBack={()=>void navigate('home')} onTemplates={()=>setSwitchTemplates(true)} onBackup={()=>void backup(true)} onMarkdown={()=>void markdownDownload()} onHistory={()=>void openHistory()} onToast={notify} saveState={saveState} statusSlot={<PwaStatus/>}/></Suspense>:<div className="dashboard-screen reference-home">
-      <header className="site-header"><button className="brand" aria-label="简历首页" onClick={()=>void navigate('home')}><img className="brand-symbol" src={`${import.meta.env.BASE_URL}icon.svg`} width="27" height="27" alt=""/><span>简历</span></button><nav className="main-nav" aria-label="主导航"><button className={view==='home'?'active':''} onClick={()=>void navigate('home')}>我的简历</button><button className={view==='templates'?'active':''} onClick={()=>void navigate('templates')}>简历模板</button></nav><div className="header-actions"><PwaStatus/><button className="button primary import-header" onClick={()=>fileInput.current?.click()}><Upload size={15}/><span>导入简历</span></button></div></header>
+      <header className="site-header"><button className="brand" aria-label="简历首页" onClick={()=>void navigate('home')}><img className="brand-symbol" src={`${import.meta.env.BASE_URL}icon.svg`} width="27" height="27" alt=""/><span>简历</span></button><nav className="main-nav" aria-label="主导航"><button className={view==='home'?'active':''} onClick={()=>void navigate('home')}>我的简历</button><button className={view==='templates'?'active':''} onClick={()=>void navigate('templates')}>简历模板</button></nav><div className="header-actions"><PwaStatus/><button className="button primary import-header" aria-label="导入简历" onClick={()=>fileInput.current?.click()}><Upload size={15}/><span>导入简历</span></button></div></header>
       <main className={`dashboard-main ${view==='templates'?'reference-templates-page':''}`}><div className="dashboard-layout">
         {view==='home'&&<aside className="resume-library" aria-label="我的简历"><div className="reference-library-tabs" role="tablist" aria-label="简历分类"><button role="tab" aria-selected={libraryTab==='resumes'} className={libraryTab==='resumes'?'selected':''} onClick={()=>setLibraryTab('resumes')}>我的简历</button><button role="tab" aria-selected={libraryTab==='favorites'} className={libraryTab==='favorites'?'selected':''} onClick={()=>setLibraryTab('favorites')}>收藏模板</button><button role="tab" aria-selected={libraryTab==='trash'} className={libraryTab==='trash'?'selected':''} onClick={()=>setLibraryTab('trash')}>回收站{trashDocuments.length>0&&<span>{trashDocuments.length}</span>}</button><button className="icon-button reference-new-resume" aria-label="新建空白简历" title="新建空白简历" data-testid="new-resume" onClick={()=>void create()}><Plus size={18}/></button></div>
-          <div className="resume-list">{libraryTab==='favorites'?favorites.length?allTemplates.filter(template=>favorites.includes(template.id)).map(template=><article className="resume-card reference-saved-template" key={template.id}><button className="resume-small-cover" aria-label={`预览${template.name}`} onClick={()=>showTemplate(template)}><TemplateThumbnail template={template}/></button><div className="resume-card-info"><button className="resume-card-title" onClick={()=>showTemplate(template)}>{template.name}</button><div className="template-tags">{template.tags.map(tag=><span key={tag}>{tag}</span>)}</div><div className="resume-card-actions"><button className="button primary small-button" onClick={()=>showTemplate(template)}>使用模板</button><button className="icon-button is-favorite" aria-label={`取消收藏${template.name}`} onClick={()=>toggleFavorite(template.id)}><Star size={16} fill="currentColor"/></button></div></div></article>):<div className="empty-state library-empty"><Star size={30}/><h3>暂无收藏模板</h3></div>:visibleDocuments.length?visibleDocuments.map(document=><article className="resume-card" key={document.id} data-testid={`resume-${document.id}`}><button className="resume-small-cover" disabled={trashView} aria-label={`编辑${document.title}`} onClick={()=>void navigate('editor',document.id)}><TemplateThumbnail template={getTemplate(document.templateId)} document={document}/></button><div className="resume-card-info"><button className="resume-card-title" disabled={trashView} onClick={()=>void navigate('editor',document.id)}>{document.title || '未命名简历'}</button><span className="resume-style">{getPresentationMode(document)==='markdown'&&document.templateId==='neat'?'经典蓝色':getTemplate(document.templateId).name}</span><div className="reference-update-time"><time title={trashView?'移入回收站时间':'更新时间'} dateTime={new Date(document.deletedAt||document.updatedAt).toISOString()}>{formatDate(document.deletedAt||document.updatedAt)}</time></div><div className="resume-card-actions">{trashView?<button className="text-button" onClick={()=>void run('正在恢复简历…',async()=>{await restoreResume(document.id,document.revision);await refreshDocuments();notify('简历已恢复。');})}><RotateCcw size={14}/>恢复简历</button>:<><button className="icon-button" aria-label={`复制${document.title}`} title="复制简历" onClick={()=>void duplicate(document)}><Copy size={15}/></button><button className="icon-button" aria-label={`下载${document.title}的可编辑备份`} title="下载可编辑备份" onClick={()=>void downloadDocument(document)}><ArrowDownToLine size={15}/></button><button className="icon-button" aria-label={`重命名${document.title}`} title="重命名" onClick={()=>setRename({id:document.id,name:document.title})}><PenLine size={15}/></button><button className="icon-button" aria-label={`删除${document.title}`} title="移入回收站" onClick={()=>setDeleteId(document.id)}><Trash2 size={15}/></button></>}</div></div></article>):<div className="empty-state library-empty">{trashView?<Trash2 size={30}/>:<FileText size={32}/>}<h3>{trashView?'回收站是空的':'暂无简历'}</h3>{!trashView&&<button className="button primary" onClick={()=>void create()}><Plus size={15}/>新建简历</button>}</div>}</div>
+          <div className="resume-list">{libraryTab==='favorites'?favorites.length?allTemplates.filter(template=>favorites.includes(template.id)).map(template=><article className="resume-card reference-saved-template" key={template.id}><button className="resume-small-cover" aria-label={`预览${template.name}`} onClick={()=>showTemplate(template)}><TemplateThumbnail template={template}/></button><div className="resume-card-info"><button className="resume-card-title" onClick={()=>showTemplate(template)}>{template.name}</button><div className="template-tags">{template.tags.map(tag=><span key={tag}>{tag}</span>)}</div><div className="resume-card-actions"><button className="button primary small-button" onClick={()=>showTemplate(template)}>使用模板</button><button className="icon-button is-favorite" aria-label={`取消收藏${template.name}`} onClick={()=>toggleFavorite(template.id)}><Star size={16} fill="currentColor"/></button></div></div></article>):<div className="empty-state library-empty"><Star size={30}/><h3>暂无收藏模板</h3></div>:visibleDocuments.length?visibleDocuments.map(document=><article className="resume-card" key={document.id} data-testid={`resume-${document.id}`}><button className="resume-small-cover" disabled={trashView} aria-label={`编辑${document.title}`} onClick={()=>void navigate('editor',document.id)}><TemplateThumbnail template={getTemplate(document.templateId)} document={document}/></button><div className="resume-card-info"><button className="resume-card-title" disabled={trashView} onClick={()=>void navigate('editor',document.id)}>{document.title || '未命名简历'}</button><span className="resume-style">{getPresentationMode(document)==='markdown'&&document.templateId==='neat'?'经典蓝色':getTemplate(document.templateId).name}</span><div className="reference-update-time"><time title={trashView?'移入回收站时间':'更新时间'} dateTime={new Date(document.deletedAt||document.updatedAt).toISOString()}>{formatDate(document.deletedAt||document.updatedAt)}</time></div><div className="resume-card-actions">{trashView?<div className="trash-actions"><button className="text-button" onClick={()=>void run('正在恢复简历…',async()=>{await restoreResume(document.id,document.revision);await refreshDocuments();notify('简历已恢复。');})}><RotateCcw size={14}/>恢复简历</button><button className="text-button purge-action" onClick={()=>setRemoval(document)}><Trash2 size={14}/>永久删除</button></div>:<><button className="icon-button" aria-label={`复制${document.title}`} title="复制简历" onClick={()=>void duplicate(document)}><Copy size={15}/></button><button className="icon-button" aria-label={`下载${document.title}的可编辑备份`} title="下载可编辑备份" onClick={()=>void downloadDocument(document)}><ArrowDownToLine size={15}/></button><button className="icon-button" aria-label={`重命名${document.title}`} title="重命名" onClick={()=>setRename({id:document.id,name:document.title,revision:document.revision})}><PenLine size={15}/></button><button className="icon-button" aria-label={`删除${document.title}`} title="移入回收站" onClick={()=>setRemoval(document)}><Trash2 size={15}/></button></>}</div></div></article>):<div className="empty-state library-empty">{trashView?<Trash2 size={30}/>:<FileText size={32}/>}<h3>{trashView?'回收站是空的':'暂无简历'}</h3>{!trashView&&<button className="button primary" onClick={()=>void create()}><Plus size={15}/>新建简历</button>}</div>}</div>
           <div className="reference-library-bottom">{showBackupReminder&&<div className="reference-backup-reminder"><FileArchive size={15}/><span>{lastBackup?'有更新待备份':'尚未备份'}</span><button onClick={()=>void backup()}>备份</button></div>}<div className="reference-data-actions"><button title={lastBackup?`上次备份：${formatDate(lastBackup)}`:'导出全部简历的可编辑备份'} onClick={()=>void backup()} disabled={!documents.length}><ArrowDownToLine size={15}/>备份全部</button><button onClick={()=>fileInput.current?.click()}><Import size={15}/>导入恢复</button><button aria-label="本地数据与备份说明" onClick={()=>setStorageInfo(true)}><ShieldCheck size={15}/>本地数据</button></div></div>
         </aside>}
         <section className="template-panel reference-creation-panel" aria-label="新建简历"><div className="reference-creation-tabs" role="tablist" aria-label="新建简历方式"><button role="tab" aria-selected={creationTab==='templates'} className={creationTab==='templates'?'selected':''} onClick={()=>setCreationTab('templates')}>从模板新建</button><button role="tab" aria-selected={creationTab==='markdown'} className={creationTab==='markdown'?'selected':''} onClick={()=>setCreationTab('markdown')}>Markdown 简历</button><button role="tab" aria-selected={creationTab==='import'} className={creationTab==='import'?'selected':''} onClick={()=>setCreationTab('import')}>导入简历</button></div>
@@ -344,10 +361,21 @@ export default function App() {
         </div>
       </div>
     </Modal>}
-    {rename&&<Modal title="重命名简历" onClose={()=>setRename(null)}><label className="field"><span>简历名称</span><input autoFocus value={rename.name} maxLength={80} onChange={e=>setRename({...rename,name:e.target.value})} onKeyDown={e=>{if(e.key==='Enter')document.getElementById('confirm-rename')?.click();}}/></label><div className="modal-actions"><button className="button secondary" onClick={()=>setRename(null)}>取消</button><button id="confirm-rename" className="button primary" disabled={!rename.name.trim()} onClick={()=>void run('正在保存名称…',async()=>{const document=await getResume(rename.id);if(document)await saveResume({...document,title:rename.name.trim(),updatedAt:Date.now()});await refreshDocuments();setRename(null);notify('名称已更新。');})}>保存名称</button></div></Modal>}
-    {deleteId&&<Modal title="移入回收站？" onClose={()=>setDeleteId(null)}><p>简历可在回收站恢复。</p><div className="modal-actions"><button className="button secondary" onClick={()=>setDeleteId(null)}>保留简历</button><button className="button danger" onClick={()=>void run('正在移入回收站…',async()=>{const document=documents.find(d=>d.id===deleteId);if(document)await deleteResume(document.id,document.revision);await refreshDocuments();setDeleteId(null);notify('已移入回收站，可随时恢复。');})}>移入回收站</button></div></Modal>}
+    {rename&&<Modal title="重命名简历" onClose={()=>setRename(null)}><label className="field"><span>简历名称</span><input autoFocus value={rename.name} maxLength={80} onChange={e=>setRename({...rename,name:e.target.value})} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229)document.getElementById('confirm-rename')?.click();}}/></label><div className="modal-actions"><button className="button secondary" onClick={()=>setRename(null)}>取消</button><button id="confirm-rename" className="button primary" disabled={!rename.name.trim()} onClick={()=>void run('正在保存名称…',async()=>{const document=await getResume(rename.id);if(!document||document.deletedAt||document.revision!==rename.revision){setRename(null);await refreshDocuments();throw new Error('简历已在其他页面更改，请核对后重新命名。');}await saveResume({...document,title:rename.name.trim(),updatedAt:Date.now()});await refreshDocuments();setRename(null);notify('名称已更新。');})}>保存名称</button></div></Modal>}
+    {removal&&<Modal title={removal.deletedAt?'永久删除简历？':'移入回收站？'} onClose={()=>setRemoval(null)}>
+      <p className="removal-name">《{removal.title||'未命名简历'}》{removal.deletedAt?'及其历史版本将永久删除，无法撤销。':'可在回收站恢复。'}</p>
+      <div className="modal-actions"><button className="button secondary" onClick={()=>setRemoval(null)}>保留简历</button>
+        <button className="button danger" onClick={()=>void run('正在删除…',async()=>{
+          setRemoval(null);
+          if(removal.deletedAt)await purgeResume(removal.id,removal.revision);
+          else await deleteResume(removal.id,removal.revision);
+          await refreshDocuments();
+          notify(removal.deletedAt?'已永久删除。':'已移入回收站，可随时恢复。');
+        })}>{removal.deletedAt?'确认永久删除':'移入回收站'}</button>
+      </div>
+    </Modal>}
     {historyOpen&&<Modal title="本地历史记录" onClose={()=>setHistoryOpen(false)}><div className="history-list">{snapshots.length?snapshots.map(snapshot=><div className="history-row" key={snapshot.id}><span className="history-icon"><History size={18}/></span><div><strong>{formatDate(snapshot.createdAt)}</strong><span>{snapshot.document.title} · {getTemplate(snapshot.document.templateId).name}</span></div><button className="button secondary small-button" onClick={()=>void recoverSnapshot(snapshot.id)}><RotateCcw size={14}/>恢复</button></div>):<div className="empty-state"><History size={28}/><p>暂无历史记录</p></div>}</div></Modal>}
-    {storageInfo&&<Modal title="本地数据" onClose={()=>setStorageInfo(false)}><div className="storage-explanation"><p>清除浏览器数据或更换设备前，请先备份。</p><button className="button primary full-width" disabled={!documents.length} onClick={()=>void backup()}><ArrowDownToLine size={16}/>下载备份</button><button className="button secondary full-width" disabled={!documents.length} onClick={()=>void backup(false,true)}><Copy size={16}/>复制备份</button><button className="button secondary full-width" onClick={()=>{setStorageInfo(false);setImportTextOpen(true);}}><Import size={16}/>粘贴恢复</button></div></Modal>}
+    {storageInfo&&<Modal title="本地数据" onClose={()=>setStorageInfo(false)}><div className="storage-explanation">{lastBackup>0&&<p>上次生成全部备份 · {formatDate(lastBackup)}</p>}<p>清除浏览器数据或更换设备前，请先备份。</p><button className="button primary full-width" disabled={!documents.length} onClick={()=>void backup()}><ArrowDownToLine size={16}/>下载备份</button><button className="button secondary full-width" disabled={!documents.length} onClick={()=>void backup(false,true)}><Copy size={16}/>复制备份</button><button className="button secondary full-width" onClick={()=>{setStorageInfo(false);setImportTextOpen(true);}}><Import size={16}/>粘贴恢复</button></div></Modal>}
     {importTextOpen&&<Modal title="粘贴内容" wide onClose={()=>setImportTextOpen(false)}><textarea className="markdown-input" aria-label="导入内容" placeholder="Markdown 或简历备份" value={importText} onChange={e=>setImportText(e.target.value)}/><div className="modal-actions"><button className="button secondary" onClick={()=>setImportTextOpen(false)}>取消</button><button className="button primary" disabled={!importText.trim()} onClick={()=>void importPastedContent()}><Import size={16}/>导入并编辑</button></div></Modal>}
   </div>{(busy||navigating)&&<div className="operation-shield" role="status"><div className="busy-indicator"><LoaderCircle className="spin" size={17}/>{busy||'正在保存并切换…'}</div></div>}</>;
 }

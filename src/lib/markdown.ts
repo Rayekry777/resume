@@ -203,7 +203,7 @@ function parseProjectedBody(lines: string[], original: RichNode, warnings: Set<s
 
 /** Parse with no clock, randomness or storage access, so source updates are deterministic. */
 function parseSource(source: string, base: ResumeDocument, preserveDocumentSettings: boolean): MarkdownImportResult {
-  if (typeof source !== 'string' || source.length > 2_000_000) throw new Error('Markdown 文件过大，最多支持 2 MB 文本');
+  if (typeof source !== 'string' || source.length > 2_000_000) throw new Error('Markdown 文件过大，最多支持 200 万个字符');
   const warnings = new Set<string>();
   const document: ResumeDocument = { ...base, profile: { name: '', title: '', email: '', phone: '', city: '', website: '', github: '', status: '', ...(base.profile.photoId ? { photoId: base.profile.photoId } : {}) }, sections: [], layout: { ...base.layout }, editorMode: 'markdown', markdownSource: source };
   // Legacy source can predate imported extra fields. Editing that source must retain them.
@@ -341,7 +341,7 @@ export function parseMarkdown(source: string, title = '导入的简历'): Markdo
 
 /** Merge source-derived content into a document without touching identity, photo or layout. */
 export function updateMarkdownSource(document: ResumeDocument, source: string): MarkdownUpdateResult {
-  if (typeof source !== 'string' || source.length > 2_000_000) throw new Error('Markdown 文件过大，最多支持 2 MB 文本');
+  if (typeof source !== 'string' || source.length > 2_000_000) throw new Error('Markdown 文件过大，最多支持 200 万个字符');
   const base = validateResumeDocument(document);
   let result: MarkdownUpdateResult;
   try { result = { ...parseSource(source, base, true), previewStale: false }; }
@@ -410,6 +410,8 @@ export function switchEditingView(document: ResumeDocument): ResumeDocument {
 }
 
 export async function readMarkdownFile(file: Blob): Promise<string> {
+  // Bound allocations before reading a dropped file. The parser validates the decoded length.
+  if(file.size>8_000_000)throw new Error('Markdown 文件过大，最多支持 200 万个字符');
   // TextDecoder ignores the BOM signature itself when ignoreBOM is true, preserving U+FEFF.
   return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await file.arrayBuffer());
 }

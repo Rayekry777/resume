@@ -45,6 +45,10 @@ export function useResumePdf(resume: ResumeDocument | null): ResumePdfState {
   }, [enabled]);
   useEffect(() => {
     const current = ++generation.current;
+    // A new design is an explicit action. Only debounce consecutive edits within a design.
+    const previous = requestSource.current;
+    const delay = !previous || previous.id !== document?.id || previous.templateId !== document?.templateId ||
+      previous.presentationMode !== document?.presentationMode || current === 1 ? 0 : 150;
     requestSource.current = document;
     if (!document) { photos.current.clear(); setState({ ...EMPTY, sourceDocument: null }); return; }
     if (workerFailure.current) {
@@ -77,7 +81,7 @@ export function useResumePdf(resume: ResumeDocument | null): ResumePdfState {
       })().catch(error => {
         if (current === generation.current) setState(previous => ({ ...previous, loading: false, error: error instanceof Error ? error.message : '无法载入照片' }));
       });
-    }, 280);
+    }, delay);
     return () => window.clearTimeout(timeout);
   }, [document]);
   if (!document) return EMPTY;

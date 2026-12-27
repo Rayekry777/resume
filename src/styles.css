@@ -86,6 +86,25 @@
   .modal-panel.template-picker-modal > .modal-heading > .icon-button { width: 40px; height: 40px; }
 }
 
+.removal-name{overflow-wrap:anywhere}
+.reference-home .trash-actions{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap}
+.reference-home .trash-actions .text-button{font-size:12px;min-height:30px;gap:3px;white-space:nowrap}
+.reference-home .trash-actions .purge-action{color:#ba414c}
+@media (prefers-reduced-motion:no-preference){
+  .reference-home .resume-card,.reference-editor .section-fields,.reference-editor .mobile-modules-modal .module-row.selected{animation:view-appear 135ms ease-out}
+  .reference-editor .save-status.saved svg{animation:save-confirm 210ms ease-out}
+  .reference-editor .toggle>span{transition:transform 150ms cubic-bezier(.2,.8,.2,1)}
+  .reference-editor .mobile-editor-switch .segmented button{transition:color 130ms ease,background-color 130ms ease}
+  .pdf-preview .preview-progress{animation:toast-appear 100ms 220ms backwards}
+}
+@keyframes save-confirm{from{opacity:.3;scale:.75}to{opacity:1;scale:1}}
+@media(max-width:420px){
+  .reference-home .resume-card-actions{gap:5px}
+  .reference-home .resume-card-actions .icon-button{width:32px;height:34px}
+  .reference-home .trash-actions{gap:4px}
+  .reference-home .trash-actions svg{display:none}
+}
+
 /* Captions must accommodate wrapped tags and the favorite control on narrow cards. */
 @media (max-width: 700px) {
   .reference-home .reference-template-grid > .reference-template-card,

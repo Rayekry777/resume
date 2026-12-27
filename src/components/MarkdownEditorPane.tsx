@@ -13,6 +13,7 @@ export interface MarkdownEditorPaneProps {
   document: ResumeDocument;
   onUpdate: (update: (document: ResumeDocument) => ResumeDocument) => void;
   onChoosePhoto: () => void;
+  photoBusy?: boolean;
   onScrollRatio?: (ratio: number) => void;
   syncScroll: boolean;
   modulesOpen?: boolean;
@@ -61,7 +62,7 @@ function highlightedSource(source: string) {
 }
 
 /** Both views edit the original source; cards never regenerate the document. */
-export default function MarkdownEditorPane({ document: resume, onUpdate, onChoosePhoto, onScrollRatio, syncScroll, modulesOpen, onCloseModules }: MarkdownEditorPaneProps) {
+export default function MarkdownEditorPane({ document: resume, onUpdate, onChoosePhoto, photoBusy, onScrollRatio, syncScroll, modulesOpen, onCloseModules }: MarkdownEditorPaneProps) {
   const [legacyMode] = useState<'edit' | 'source'>(() => {
     try { return sessionStorage.getItem(`markdown-view:${resume.id}`) === 'source' ? 'source' : 'edit'; }
     catch { return 'edit'; }
@@ -184,7 +185,7 @@ export default function MarkdownEditorPane({ document: resume, onUpdate, onChoos
     <div className="md-editor-tools">
       <div className="md-mode-switch" role="group" aria-label="Markdown 编辑视图"><button type="button" aria-pressed={mode === 'edit'} className={mode === 'edit' ? 'active' : ''} onClick={() => chooseMode('edit')}><FileText size={15} />编辑模式</button><button type="button" aria-pressed={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => chooseMode('source')}><Code2 size={15} />源码模式</button></div>
       <div className="md-module-buttons" aria-label="插入简历模块">{MODULES.map(module => <button type="button" key={`${module.type}-${module.title}`} onClick={() => addModule(module)}><Plus size={12} /><span>{module.title}</span></button>)}</div>
-      <div className="md-source-actions">{mode === 'source' && infoMenu()}<button type="button" className="md-upload-photo" onClick={onChoosePhoto}><ImagePlus size={14} /><span>上传头像</span></button></div>
+      <div className="md-source-actions">{mode === 'source' && infoMenu()}<button type="button" className="md-upload-photo" disabled={photoBusy} onClick={onChoosePhoto}><ImagePlus size={14} /><span>{photoBusy?'处理中':'上传头像'}</span></button></div>
     </div>
     {(localError || projection.warnings.length > 0) && <div className={`md-editor-warning ${localError || projection.previewStale ? 'md-editor-warning-error' : ''}`} role={localError || projection.previewStale ? 'alert' : 'status'}>{localError || projection.warnings.join(' ')}</div>}
     {mode === 'source' ? <div className="md-source-wrap">

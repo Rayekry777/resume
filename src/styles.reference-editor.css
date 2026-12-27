@@ -8,7 +8,9 @@
 .reference-editor .header-divider{height:18px;background:#eee}
 .reference-editor .document-title{height:30px;width:126px;max-width:220px;font-size:14px;color:#444;background:transparent;border:0;border-radius:0;padding:0 3px}
 .reference-editor .save-status{font-size:12px;color:#90949e;gap:5px}
-.reference-editor .save-status.saved svg{color:#2bc077;fill:#2bc077;stroke:#fff;border-radius:50%}
+.reference-editor .save-status.saved svg{color:#178955;stroke-width:2.5;flex-shrink:0}
+.reference-editor .save-status.error{color:#b93542}
+.reference-editor .save-status.dirty svg{color:#a46b10}
 .reference-editor .editor-header-actions{gap:12px}
 .reference-editor .editor-pwa{max-width:160px;font-size:10px;color:#aaa}
 .reference-editor .pwa-status>span:before{display:none}
@@ -134,7 +136,22 @@
 @media(max-width:860px){.spacing-popover{--spacing-top:clamp(12px,calc(100dvh - 420px),120px);width:min(352px,calc(100vw - 24px));left:12px}.reference-editor .smart-fit-button{left:auto;right:10px}.reference-editor .module-sidebar>.module-row:nth-child(2){min-height:40px}}
 .md-source-actions .md-upload-photo{margin:0}
 .md-source-actions .md-info-options{left:0;right:auto}
-.reference-editor .profile-fixed-toggle{display:inline-flex;align-items:center;background:#b1baf1!important;margin-left:auto;cursor:default}
+.reference-editor .module-row>.profile-fixed-toggle{display:inline-flex;align-items:center;flex:0 0 34px;justify-content:flex-start;background:#b1baf1;margin-left:auto;cursor:default}
+.reference-editor .module-row>.profile-fixed-toggle>span{flex:none;background:white;display:block;border-radius:50%}
+.reference-editor .module-row>.module-select>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reference-editor .module-row>span:first-of-type{white-space:nowrap;min-width:0}
+.reference-editor .smart-fit-button:focus-visible{opacity:1}
+@media(max-width:860px){
+  .reference-editor .mobile-editor-switch .segmented{flex:1;max-width:420px}
+  .reference-editor .mobile-editor-switch .segmented button{font-size:13px;min-height:34px;flex:1}
+  .reference-editor .mobile-editor-switch>.icon-button{color:#52617c}
+  .reference-editor .editor-header .save-status{flex-shrink:0}
+  .reference-editor .mobile-preview .preview-settings{min-height:0}
+}
+@media(max-height:500px) and (max-width:860px){
+  .reference-editor .mobile-preview .preview-settings{display:none}
+  .reference-editor .md-editor-tools{max-height:36dvh;overflow:auto}
+}
 .reference-editor .add-section-bottom{display:none}
 @media(max-width:735px){.reference-drawer-grid{justify-content:space-between}}
 

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createResume } from '../src/sample';
+import { purgeResume } from '../src/lib/storage';
 import { getEditorMode, getMarkdownSource, parseMarkdown, updateMarkdownSource } from '../src/lib/markdown';
 import { ConflictError, deleteResume, getResume, getSetting, getSnapshots, loadResumes, restoreResume, restoreSnapshot, saveResume, setSetting, subscribeChanges, toggleTemplateFavorite } from '../src/lib/storage';
 
@@ -15,6 +16,26 @@ async function clearDatabase() {
 beforeEach(clearDatabase);
 
 describe('transactional resume storage', () => {
+  it('purges only a confirmed trash revision and retains photos referenced by another history', async () => {
+    const db = await openDB('local-resume-studio', 1);
+    const doc = createResume();
+    doc.profile.photoId = 'shared';
+    await db.put('assets', {id:'shared',blob:new Blob(['image'])});
+    const a = await saveResume(doc);
+    const b = await saveResume({...doc,id:'second'});
+    await saveResume({...b,profile:{...b.profile,photoId:undefined}});
+    await expect(purgeResume(a.id,a.revision)).rejects.toThrow();
+    const deleted = await deleteResume(a.id);
+    await expect(purgeResume(a.id,a.revision)).rejects.toThrow();
+    await purgeResume(a.id,deleted.revision);
+    expect(await getResume(a.id)).toBeUndefined();
+    expect(await getSnapshots(a.id)).toEqual([]);
+    expect(await db.get('assets','shared')).toBeDefined();
+    const last = await deleteResume(b.id);
+    await purgeResume(b.id,last.revision);
+    expect(await db.get('assets','shared')).toBeUndefined();
+    db.close();
+  });
   it('allows one concurrent writer and returns the current document to the stale writer', async () => {
     const original = createResume();
     const saved = await saveResume(original);

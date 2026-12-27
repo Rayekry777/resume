@@ -1,6 +1,11 @@
+import { Buffer } from 'buffer/';
 import { pdf } from '@react-pdf/renderer';
 import type { ResumeDocument } from '../model';
 import { prepareResumeWrapping, registerResumeFonts, ResumePdf } from './ResumePdf';
+
+// React PDF's image cache calls Buffer.isBuffer even for browser data URLs.
+// Keep the browser implementation confined to the layout worker.
+if (!('Buffer' in globalThis)) Object.assign(globalThis, { Buffer });
 
 interface GenerateRequest { type: 'generate'; generation: number; document: ResumeDocument; photoDataUrl?: string; fontBaseUrl: string }
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;

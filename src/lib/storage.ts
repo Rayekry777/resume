@@ -8,9 +8,10 @@ import { validateImageBlob } from './images';
 import { repairLegacyMarkdownProjection } from './markdown';
 
 const DB_NAME = 'local-resume-studio';
+type StoredAsset = ResumeAsset | (Omit<ResumeAsset,'blob'> & { bytes: ArrayBuffer; type: string });
 interface ResumeDB extends DBSchema {
   resumes: { key: string; value: ResumeDocument };
-  assets: { key: string; value: ResumeAsset };
+  assets: { key: string; value: StoredAsset };
   snapshots: { key: string; value: ResumeSnapshot; indexes: { 'by-resume': string } };
   settings: { key: string; value: { key: string; value: unknown } };
 }
@@ -262,6 +263,42 @@ async function setDeleted(id: string, deleted: boolean, expectedRevision?: numbe
 }
 export function deleteResume(id: string, expectedRevision?: number): Promise<ResumeDocument> { return setDeleted(id, true, expectedRevision); }
 export function restoreResume(id: string, expectedRevision?: number): Promise<ResumeDocument> { return setDeleted(id, false, expectedRevision); }
+
+/** A confirmation only applies to the exact revision the user saw in Trash. */
+export async function purgeResume(id: string, revision: number): Promise<void> {
+  const db = await getDatabase();
+  const tx = db.transaction(['resumes','snapshots','assets'], 'readwrite');
+  try {
+    const resumes = tx.objectStore('resumes'), history = tx.objectStore('snapshots');
+    const current = await resumes.get(id);
+    if (!current?.deletedAt || current.revision !== revision) throw new Error('简历状态已改变，请重新检查回收站。');
+    const photos = new Set<string>();
+    if (current.profile.photoId) photos.add(current.profile.photoId);
+    await resumes.delete(id);
+    for (const snapshot of await history.index('by-resume').getAll(id)) {
+      if (snapshot.document.profile.photoId) photos.add(snapshot.document.profile.photoId);
+      await history.delete(snapshot.id);
+    }
+    // Copies and older snapshots can still refer to a photo. Never sweep unrelated uploads.
+    if (photos.size) {
+      for (let cursor = await resumes.openCursor(); cursor && photos.size; cursor = await cursor.continue()) {
+        const photo = cursor.value.profile.photoId;
+        if (photo) photos.delete(photo);
+      }
+      for (let cursor = await history.openCursor(); cursor && photos.size; cursor = await cursor.continue()) {
+        const photo = cursor.value.document.profile.photoId;
+        if (photo) photos.delete(photo);
+      }
+      for (const photo of photos) await tx.objectStore('assets').delete(photo);
+    }
+    await tx.done;
+    notifyChange('resumes', id);
+  } catch (error) {
+    try { tx.abort(); } catch { /* Transaction already ended. */ }
+    await tx.done.catch(() => undefined);
+    throw error;
+  }
+}
 export async function getSnapshots(resumeId: string): Promise<ResumeSnapshot[]> {
   const snapshots = await (await getDatabase()).getAllFromIndex('snapshots', 'by-resume', resumeId);
   return snapshots.sort((a, b) => b.document.revision - a.document.revision || b.createdAt - a.createdAt);
@@ -295,15 +332,39 @@ export async function toggleTemplateFavorite(templateId: string): Promise<string
   notifyChange('settings', 'favorites');
   return value;
 }
+// Some WebKit storage contexts reject Blob values. Keep the v1 representation
+// wherever possible, and only retry after the failed transaction has rolled back.
+async function writeAssets<T>(assets: ResumeAsset[], commit: (values: StoredAsset[]) => Promise<T>): Promise<T> {
+  try { return await commit(assets); }
+  catch (error) {
+    if (!assets.length || !(error instanceof DOMException) ||
+        (error.name !== 'DataCloneError' && !/Blob\/File data/i.test(error.message))) throw error;
+    const binary = await Promise.all(assets.map(async ({blob, ...metadata}) =>
+      ({ ...metadata, bytes:await blob.arrayBuffer(), type:blob.type })));
+    return commit(binary);
+  }
+}
+
 export async function putAsset(asset: ResumeAsset): Promise<ResumeAsset> {
   identifier(asset.id, '照片 ID'); text(asset.name, '照片名称'); const type = await validateImageBlob(asset.blob);
   const normalized = { id: asset.id, name: asset.name, createdAt: asset.createdAt, blob: asset.blob.type === type ? asset.blob : new Blob([asset.blob], { type }) };
-  await (await getDatabase()).put('assets', normalized); notifyChange('assets', asset.id); return normalized;
+  const db = await getDatabase();
+  await writeAssets([normalized], ([value]) => db.put('assets', value));
+  notifyChange('assets', asset.id);
+  return normalized;
 }
-export async function getAsset(id: string): Promise<ResumeAsset | undefined> { return (await getDatabase()).get('assets', id); }
+export async function getAsset(id: string): Promise<ResumeAsset | undefined> {
+  const asset = await (await getDatabase()).get('assets', id);
+  if (!asset || 'blob' in asset) return asset;
+  const { bytes, type, ...metadata } = asset;
+  return { ...metadata, blob:new Blob([bytes], {type}) };
+}
 
 /** Commit an already validated backup in one transaction; document collisions become copies. */
 export async function importDocuments(documents: ResumeDocument[], assets: ResumeAsset[]): Promise<ResumeDocument[]> {
+  return writeAssets(assets, values => commitImport(documents, values));
+}
+async function commitImport(documents: ResumeDocument[], assets: StoredAsset[]): Promise<ResumeDocument[]> {
   const db = await getDatabase(), tx = db.transaction(['resumes', 'assets'], 'readwrite');
   try {
     const imported: ResumeDocument[] = [];
