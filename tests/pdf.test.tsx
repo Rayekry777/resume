@@ -270,6 +270,33 @@ describe('browser-independent resume PDF layout', () => {
     } finally { await task.destroy(); }
   });
 
+  it('keeps a Markdown project on page two when only its trailing margin would overflow', async () => {
+    const document = createResume('neat', false);
+    document.presentationMode = 'markdown';
+    document.layout = { ...document.layout, ...MD_REFERENCE.defaultLayout };
+    // At 20px line height the two projects leave less than one 12px gap on A4.
+    const rows = (prefix: string, count: number) =>
+      richText(Array.from({ length: count }, (_, i) => prefix + (i + 1)).join('\n'));
+    document.sections = [{ ...newSection('project'), items: [
+      newItem({ title: '项目甲', description: rows('甲行', 65) }),
+      newItem({ title: '项目乙', description: rows('乙行', 23) }),
+    ] }];
+    await prepareResumeWrapping(document);
+    const buffer = await renderToBuffer(<ResumePdf document={document} />);
+    const task = getDocument({ data: new Uint8Array(buffer), useSystemFonts: false });
+    try {
+      const pdf = await task.promise;
+      expect(pdf.numPages).toBe(2);
+      const page = await pdf.getPage(2);
+      const { items } = await page.getTextContent();
+      const lines = items.flatMap(item => 'str' in item && item.str.trim() ? [item] : []);
+      expect(lines.slice(-25).map(item => item.str)).toEqual([
+        '甲行65', '项目乙', ...Array.from({ length: 23 }, (_, i) => '乙行' + (i + 1)),
+      ]);
+      expect(lines.at(-1)!.transform[5]).toBeGreaterThan(0);
+    } finally { await task.destroy(); }
+  });
+
   it('uses the independent Markdown typography, black headings and inline field order', async () => {
     const document = createResume('neat', false);
     document.editorMode = 'markdown';

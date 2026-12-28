@@ -163,7 +163,7 @@ function RichContent({ nodes, wrapWidth, fontSize, depth = 0, lineHeight = 1.65,
       if (markdown) {
         const listFontSize = inMarkdownList ? fontSize : fontSize * MD_REFERENCE.listFontRatio;
         const listLineHeight = inMarkdownList ? lineHeight : lineHeight / MD_REFERENCE.listFontRatio;
-        return <View key={key} style={{ paddingLeft: MD_REFERENCE.listPaddingLeft, marginBottom: index === (nodes?.length ?? 0) - 1 ? 0 : MD_REFERENCE.listMarginBottom }}>{(node.content ?? []).map((item, itemIndex) =>
+        return <View key={key} style={{ paddingLeft: MD_REFERENCE.listPaddingLeft, paddingBottom: index === (nodes?.length ?? 0) - 1 ? 0 : MD_REFERENCE.listMarginBottom }}>{(node.content ?? []).map((item, itemIndex) =>
           <View key={`${key}-${itemIndex}`} style={{ position: 'relative', marginTop: itemIndex ? MD_REFERENCE.listItemMargin : 0 }}>
             {node.type === 'bulletList' ? <ListDisc fontSize={listFontSize} rowHeight={listFontSize * listLineHeight} /> : <Text style={{ position: 'absolute', left: -MD_REFERENCE.listPaddingLeft, width: MD_REFERENCE.listPaddingLeft - 4 * MD_REFERENCE.pointPerPixel, textAlign: 'right', fontSize: listFontSize, lineHeight: `${listFontSize * listLineHeight}pt` }}>{start + itemIndex}.</Text>}
             <RichContent wrapWidth={wrapWidth && wrapWidth - MD_REFERENCE.listPaddingLeft} nodes={item.content} fontSize={listFontSize} depth={depth + 1} lineHeight={listLineHeight} markdown inMarkdownList />
@@ -455,7 +455,7 @@ function Entry({ item, document, compact, sectionType, wrapWidth }: { wrapWidth?
     // only prints the chips for such a block. Rendering a NBSP adds a phantom row.
     const body = item.description.type === 'doc' ? item.description.content ?? [] : [item.description];
     const hasBody = body.some(node => node.type !== 'paragraph' || node.content?.length);
-    return <View style={{ marginBottom: MD_REFERENCE.blockMarginBottom }}>
+    return <View>
       {chips.length > 0 && <View wrap={false} minPresenceAhead={fontSize * 2.7} style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: MD_REFERENCE.chipsRowGap, marginBottom: hasBody ? MD_REFERENCE.chipsMarginBottom : 0 }}>{chips.map((chip, index) =>
         <View key={`${index}-${chip}`} style={{ flexDirection: 'row', alignItems: 'center', maxWidth: '100%' }}>
           {index > 0 && <Text style={{ fontSize, lineHeight: `${fontSize * lineHeight}pt`, marginHorizontal: MD_REFERENCE.chipSeparatorMargin, color: '#8c8c8c' }}>|</Text>}
@@ -564,13 +564,15 @@ export function ResumePdf({ document: input, photoDataUrl }: ResumePdfProps): Re
     const leftColumn = reference.columns?.leftSections.includes(section.type);
     const width = (595.28 - marginLeft - marginRight) * (reference.columns ? leftColumn ? .3 : .7 : 1);
     const shortSection = template.id !== 'neat' && section.items.length === 1 && shortReferenceEntry(section.items[0], width, fontSize, clamp(layout.lineHeight, .5, 4, 1.65));
-    // In the original Markdown flow, a block's bottom margin collapses
-    // with the following section margin. Yoga would otherwise add the two.
+    // React-PDF can move a whole entry when only its bottom margin overflows.
+    // Space siblings via rowGap and collapse the last gap into the next section.
     const spaceAbove = markdown && index > 0 && !section.pageBreakBefore && sections[index - 1]?.items.length
-      ? Math.max(0, sectionGap - MD_REFERENCE.blockMarginBottom) : sectionGap;
+      ? Math.max(sectionGap, MD_REFERENCE.blockMarginBottom) : sectionGap;
     return <View key={section.id} wrap={!shortSection} break={section.pageBreakBefore} style={{ paddingTop: spaceAbove }}>
       <SectionHeading section={section} template={template} accent={accent} fontSize={fontSize} gap={titleGap} topGap={titleTopGap} bodyLineHeight={fontSize * layout.lineHeight} markdown={markdown} />
-      <View style={{ paddingLeft: contentIndent }}>{section.items.map(item => <Entry wrapWidth={template.id === 'neat' ? width - contentIndent : undefined} key={item.id} item={item} document={document} compact={template.compact} sectionType={section.type} />)}</View>
+      <View style={{ paddingLeft: contentIndent, rowGap: markdown ? MD_REFERENCE.blockMarginBottom : 0 }}>
+        {section.items.map(item => <Entry wrapWidth={template.id === 'neat' ? width - contentIndent : undefined} key={item.id} item={item} document={document} compact={template.compact} sectionType={section.type} />)}
+      </View>
     </View>;
   };
   return <Document title={document.title || `${profile.name}的简历`} author={profile.name} subject="个人简历" creator="简历" language="zh-CN">
