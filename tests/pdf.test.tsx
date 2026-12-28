@@ -297,6 +297,48 @@ describe('browser-independent resume PDF layout', () => {
     } finally { await task.destroy(); }
   });
 
+  it('ignores only trailing editor paragraphs after the final list without dropping real overflow', async () => {
+    const document = createResume('neat', false);
+    document.presentationMode = 'markdown';
+    document.layout = { ...document.layout, ...MD_REFERENCE.defaultLayout };
+    const rows = Array.from({ length: 65 }, (_, i) => i === 60 ? '' : '正文' + i);
+    const list: RichNode = { type: 'orderedList', content: Array.from({ length: 21 }, (_, i) => ({
+      type: 'listItem', content: richText('要点' + i).content,
+    })) };
+    const blocks: RichNode[] = [list, { type: 'paragraph', attrs: { indent: 0 } }];
+    document.sections = [{ ...newSection('project'), items: [
+      newItem({ title: '前一项目', description: richText(rows.join('\n')) }),
+      newItem({ title: '最后项目', description: { type: 'doc', content: blocks } }),
+    ] }, { ...newSection('skill'), visible: false }];
+
+    async function renderPages() {
+      await prepareResumeWrapping(document);
+      const buffer = await renderToBuffer(<ResumePdf document={document} />);
+      const task = getDocument({ data: new Uint8Array(buffer), useSystemFonts: false });
+      try {
+        const pdf = await task.promise;
+        return await Promise.all(Array.from({ length: pdf.numPages }, async (_, i) => {
+          const { items } = await (await pdf.getPage(i + 1)).getTextContent();
+          return items.flatMap(item => 'str' in item && item.str.trim()
+            ? [{ str: item.str, transform: item.transform }] : []);
+        }));
+      } finally { await task.destroy(); }
+    }
+
+    const original = structuredClone(document);
+    const pages = await renderPages();
+    expect(document).toEqual(original);
+    expect(pages).toHaveLength(2);
+    expect(pages[1].at(-1)?.str).toBe('要点20');
+    const y = (text: string) => pages[1].find(item => item.str === text)!.transform[5];
+    expect(y('正文59') - y('正文61')).toBeCloseTo(2 * 20 * ordinaryPrintPx, 3);
+
+    blocks.push({ type: 'paragraph', content: [{ type: 'text', text: '  ' }, { type: 'hardBreak' }] });
+    expect(await renderPages()).toEqual(pages);
+    blocks.push({ type: 'paragraph', content: [{ type: 'text', text: '真正的第三页' }] });
+    expect((await renderPages())[2].at(-1)?.str).toBe('真正的第三页');
+  });
+
   it('uses the independent Markdown typography, black headings and inline field order', async () => {
     const document = createResume('neat', false);
     document.editorMode = 'markdown';

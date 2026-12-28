@@ -524,7 +524,30 @@ function Entry({ item, document, compact, sectionType, wrapWidth }: { wrapWidth?
   </View>;
 }
 
-export function ResumePdf({ document: input, photoDataUrl }: ResumePdfProps): React.JSX.Element {
+// Tiptap can leave a caret paragraph after a list. At the end of the document
+// even that empty line can create a new A4 page. Keep all interior spacing.
+function printableDocument(source: ResumeDocument): ResumeDocument {
+  const section = source.sections.filter(section => section.visible).at(-1);
+  const item = section?.items.at(-1);
+  if (!section || !item || item.description.type !== 'doc') return source;
+  const blocks = item.description.content ?? [];
+  let end = blocks.length;
+  while (end > 0) {
+    const block = blocks[end - 1];
+    if (block.type !== 'paragraph' || block.content?.some(node =>
+      node.type !== 'hardBreak' && (node.type !== 'text' || node.text?.trim())
+    )) break;
+    end--;
+  }
+  if (end === blocks.length) return source;
+
+  const last = { ...item, description: { ...item.description, content: blocks.slice(0, end) } };
+  const updated = { ...section, items: [...section.items.slice(0, -1), last] };
+  return { ...source, sections: source.sections.map(current => current === section ? updated : current) };
+}
+
+export function ResumePdf({ document: source, photoDataUrl }: ResumePdfProps): React.JSX.Element {
+  const input = printableDocument(source);
   const design = getMarkdownDesign(input.templateId);
   if (design) return <Document title={input.title || input.profile.name} author={input.profile.name} subject="个人简历" creator="简历" language="zh-CN">
     <CatalogTemplatePage document={input} design={design} photo={photoDataUrl}
