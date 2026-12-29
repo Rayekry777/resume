@@ -118,10 +118,11 @@ export function insertMarkdownProfileField(source: string, key: string, value = 
   const prefix = offset > 0 && !/[\r\n\uFEFF]/.test(source[offset - 1]) ? eol : '';
   return replace(source, offset, offset, `${prefix}@[${key}](${escapedValue(value)})${eol}`);
 }
-export function appendMarkdownBlock(source: string, type: string, title: string, fields: string[] = []): string {
+export function appendMarkdownBlock(source: string, type: string, title: string, fields: string[] = [], identify = false): string {
   if (!/^[\w-]+$/.test(type)) throw new Error('模块类型无效');
   const eol = markdownLineEnding(source), label = title.replace(/[\r\n]/g, ' '), gap = source ? (/[\r\n]$/.test(source) ? eol : eol + eol) : '';
-  return source + gap + `:::${type}${label ? ` ${label}` : ''}${eol}` + fields.map(key => `@[${key}]()${eol}`).join('') + eol + `:::${eol}`;
+  const ids = identify ? `@[sectionId](${crypto.randomUUID()}) @[itemId](${crypto.randomUUID()})${eol}` : '';
+  return source + gap + `:::${type}${label ? ` ${label}` : ''}${eol}` + ids + fields.map(key => `@[${key}]()${eol}`).join('') + eol + `:::${eol}`;
 }
 
 /** Patch only file-level design fields, leaving the source's body, delimiter style and line endings intact. */
@@ -134,4 +135,11 @@ export function withMarkdownTemplate(source: string, templateId: string, present
       : insertMarkdownProfileField(valueSource, key, value);
   }
   return set(set(source, 'template', templateId, 'neat'), 'presentationMode', presentation, 'markdown');
+}
+
+export function withMarkdownTitle(source: string, title: string): string {
+  const field = analyzeMarkdownSource(source).profileFields.filter(field => field.key.toLowerCase() === 'documenttitle').at(-1);
+  if (field) return replace(source, field.valueStart, field.valueEnd, escapedValue(title));
+  const offset = source.startsWith('\uFEFF') ? 1 : 0;
+  return replace(source, offset, offset, `@[documentTitle](${escapedValue(title)})${markdownLineEnding(source)}`);
 }

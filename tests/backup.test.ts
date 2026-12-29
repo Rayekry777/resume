@@ -20,6 +20,18 @@ function makeZip(manifest: unknown, files: Record<string, Uint8Array> = {}): Blo
 beforeEach(clearDatabase); afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('editable ZIP backup', () => {
+  it('cancels before compression and leaves the same selection available for retry', async () => {
+    const original = await saveResume(createResume());
+    const abort = new AbortController();
+    await expect(exportBackup([original], {
+      signal: abort.signal,
+      onProgress: () => abort.abort(),
+    })).rejects.toMatchObject({name:'AbortError'});
+    expect((await loadResumes()).map(item=>item.id)).toEqual([original.id]);
+    const archive = await exportBackup([original]);
+    expect(archive.size).toBeGreaterThan(0);
+  });
+
   it('restores referenced photo bytes and creates copies on document ID collisions', async () => {
     const asset = await putAsset({ id: crypto.randomUUID(), name: '我的照片.png', createdAt: Date.now(), blob: new Blob([png], { type: 'image/png' }) });
     const input = createResume(); input.profile.photoId = asset.id;

@@ -1,0 +1,15 @@
+.deleted-draft{min-height:100dvh;display:grid;place-items:center;padding:20px;background:#f6f8fc}
+.draft-card{width:min(100%,520px);background:white;border:1px solid #e4e7f1;border-radius:16px;padding:24px;line-height:1.65;overflow-wrap:anywhere}
+.draft-card h1{font-size:19px;margin:0 0 10px}
+.draft-card p{margin:0 0 18px}
+.recovery-actions,.backup-row,.backup-row label,.recovery-consent{display:flex;gap:10px;align-items:center}
+.recovery-actions{flex-wrap:wrap}
+.recovery-actions .text-button,.backup-row .text-button{min-height:36px;white-space:nowrap}
+.backup-choice{display:grid;gap:12px;line-height:1.55}
+.backup-choice p{margin:0}
+.backup-rows{max-height:36dvh;overflow:auto}
+.backup-row{justify-content:space-between;padding:6px 0;border-bottom:1px solid #edf0f5}
+.backup-row label{min-height:36px;cursor:pointer;overflow-wrap:anywhere}
+.backup-row input,.recovery-consent input{flex:none;width:17px;height:17px;accent-color:#4867eb}
+.recovery-consent{margin-bottom:8px;background:#fff6e7;color:#845112;padding:10px;border-radius:8px;cursor:pointer}
+.backup-choice [role=alert],.draft-card [role=alert]{color:#b33130}

@@ -1,8 +1,9 @@
 import { SECTION_LABELS, getPresentationMode } from '../model';
 import type { ResumeDocument, ResumeItem, ResumeProfile, ResumeSection, RichNode, SectionType } from '../model';
 import { getTemplate, templateLayout } from '../templates';
+import { MAX_ITEMS, MAX_MARKDOWN_LENGTH, MAX_SECTIONS } from './limits';
 import { closesMarkdownFence, markdownFence, markdownFieldParentheses } from './markdownDelimiters';
-import { withMarkdownTemplate } from './markdownSource';
+import { analyzeMarkdownSource, withMarkdownTemplate, withMarkdownTitle } from './markdownSource';
 import { safeLink, sanitizeLinkText, sanitizeRichText, validateProfileExtraFields, validateResumeDocument } from './storage';
 
 export interface MarkdownImportResult { document: ResumeDocument; warnings: string[] }
@@ -17,6 +18,12 @@ const sectionAliases: Record<string, SectionType> = {
 export function markdownSectionType(raw: string): SectionType {
   const key = raw.toLowerCase();
   return Object.hasOwn(sectionAliases, key) ? sectionAliases[key] : 'custom';
+}
+
+export function markdownSectionInfo(raw: string, label?: string) {
+  raw = raw.trim();
+  const type = markdownSectionType(raw);
+  return { type, title: label?.trim() || (type === 'custom' ? raw : SECTION_LABELS[type]) };
 }
 
 function parentheses(input: string): Map<number, number> {
@@ -97,26 +104,55 @@ function inlineMarkdown(source: string, warnings: Set<string>, depth = 0): RichN
 
 function parseBody(lines: string[], warnings: Set<string>): RichNode {
   const content: RichNode[] = [];
-  let paragraph: string[] = [], list: RichNode | undefined;
+  let paragraph: string[] = [];
+  const lists: { indent: number; node: RichNode }[] = [];
   const flushParagraph = () => {
     if (paragraph.length) { content.push({ type: 'paragraph', content: paragraph.flatMap((line, index) => [...(index ? [{ type: 'hardBreak' }] : []), ...inlineMarkdown(line, warnings)]) }); paragraph = []; }
   };
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
-    if (!line.trim()) { flushParagraph(); list = undefined; continue; }
+    if (!line.trim()) { flushParagraph(); lists.length = 0; continue; }
     const fence = markdownFence(line);
     if (fence) {
-      flushParagraph(); list = undefined; const code: string[] = [];
+      flushParagraph(); lists.length = 0; const code: string[] = [];
       while (++index < lines.length && !closesMarkdownFence(lines[index], fence)) code.push(lines[index]);
-      content.push({ type: 'codeBlock', content: code.length ? [{ type: 'text', text: code.join('\n') }] : [] }); continue;
+      const text = code.join('\n');
+      content.push({ type: 'codeBlock', content: text ? [{ type: 'text', text }] : [] }); continue;
     }
     const bullet = line.match(/^\s*[-+*]\s+(.+)$/), ordered = line.match(/^\s*(\d+)[.)]\s+(.+)$/);
+    const indent = line.match(/^\s*/)![0].replace(/\t/g, '    ').length;
     if (bullet || ordered) {
       flushParagraph(); const type = bullet ? 'bulletList' : 'orderedList';
-      if (!list || list.type !== type) { list = { type, ...(ordered ? { attrs: { start: Number(ordered[1]) || 1 } } : {}), content: [] }; content.push(list); }
-      list.content!.push({ type: 'listItem', content: [{ type: 'paragraph', content: inlineMarkdown(bullet ? bullet[1] : ordered![2], warnings) }] }); continue;
+      while (lists.length && lists.at(-1)!.indent > indent) {
+        // Older form exports doubled the indentation on the first marker
+        // of a nested list only. Its siblings still belong to this level.
+        const last = lists.at(-1)!;
+        if (lists.length > 1 && lists.at(-2)!.indent < indent && last.indent === indent + 2 &&
+            last.node.type === type && last.node.content?.length === 1) {
+          last.indent = indent;
+          break;
+        }
+        lists.pop();
+      }
+      if (lists.at(-1)?.indent === indent && lists.at(-1)?.node.type !== type) lists.pop();
+      if (lists.at(-1)?.indent !== indent) {
+        const parent = lists.at(-1)?.node.content?.at(-1);
+        const node = { type, ...(ordered ? { attrs: { start: Number(ordered[1]) || 1 } } : {}), content: [] };
+        (parent?.content ?? content).push(node);
+        lists.push({ indent, node });
+      }
+      lists.at(-1)!.node.content!.push({ type: 'listItem', content: [{ type: 'paragraph', content: inlineMarkdown(bullet ? bullet[1] : ordered![2], warnings) }] }); continue;
     }
-    list = undefined;
+    while (lists.length && lists.at(-1)!.indent >= indent) lists.pop();
+    const activeItem = lists.at(-1)?.node.content?.at(-1);
+    if (activeItem) {
+      const previous = activeItem.content!.at(-1);
+      const inline = inlineMarkdown(line.trimStart(), warnings);
+      if (previous?.type === 'paragraph') previous.content!.push({ type: 'hardBreak' }, ...inline);
+      else activeItem.content!.push({ type: 'paragraph', content: inline });
+      continue;
+    }
+    lists.length = 0;
     const heading = line.match(/^(#{1,6})\s+(.+)$/), quote = line.match(/^>\s?(.*)$/);
     if (heading) { flushParagraph(); content.push({ type: 'heading', attrs: { level: heading[1].length }, content: inlineMarkdown(heading[2], warnings) }); }
     else if (quote) { flushParagraph(); content.push({ type: 'blockquote', content: [{ type: 'paragraph', content: inlineMarkdown(quote[1], warnings) }] }); }
@@ -129,6 +165,9 @@ function parseBody(lines: string[], warnings: Set<string>): RichNode {
 // Keep attributes without a Markdown spelling when the author edits text in
 // a paragraph. Markdown-supported marks (bold, links, etc.) come from source.
 function preserveInlineStyle(previous: RichNode, edited: RichNode): RichNode {
+  if (previous.type === edited.type && ['orderedList', 'bulletList', 'listItem'].includes(edited.type)) {
+    return { ...edited, content: reconcileNodes(previous.content ?? [], edited.content ?? [], false) };
+  }
   if (previous.type !== edited.type || !['paragraph', 'heading'].includes(edited.type)) return edited;
   const children = previous.content ?? [];
   const flattened = (nodes: RichNode[]) => nodes.map(node => node.type === 'hardBreak' ? '\n' : node.text ?? '').join('');
@@ -181,38 +220,63 @@ function parseProjectedBody(lines: string[], original: RichNode, warnings: Set<s
   const source = lines.join('\n').replace(/^\n+|\n+$/g, '');
   if (exportBody(original).replace(/^\n+|\n+$/g, '') === source) return original;
   const parsed = parseBody(lines, warnings);
+  return { ...parsed, content: reconcileNodes(original.content ?? [], parsed.content ?? [], true) };
+}
+
+// Match unchanged children before using positions. Inserting a row in a list
+// must not transfer its neighbours' formatting to the new row.
+function reconcileNodes(original: RichNode[], edited: RichNode[], topLevel: boolean): RichNode[] {
   const originalNodes = new Map<string, RichNode[]>();
-  for (const node of original.content ?? []) {
+  const keyFor = (node: RichNode) => {
+    if (topLevel) return JSON.stringify(node);
+    if (node.type === 'listItem') return JSON.stringify(node.content?.map(exportBody));
+    return node.type + ':' + exportBody(node);
+  };
+  for (const node of original) {
     // Compare the parser's own projection; rich marks which have no spelling
     // are intentionally absent from this key but remain on the retained node.
-    const projected = parseBody(exportBody(node).split('\n'), new Set()).content ?? [];
+    const projected = topLevel ? parseBody(exportBody(node).split('\n'), new Set()).content ?? [] : [node];
     if (projected.length !== 1) continue;
-    const key = JSON.stringify(projected[0]);
+    const key = keyFor(projected[0]);
     if (!originalNodes.has(key)) originalNodes.set(key, []);
     originalNodes.get(key)!.push(node);
   }
-  const edited = parsed.content ?? [];
-  const matched = edited.map(node => originalNodes.get(JSON.stringify(node))?.shift());
+  const matched = edited.map(node => originalNodes.get(keyFor(node))?.shift());
   const surviving = new Set(matched);
-  return { ...parsed, content: edited.map((node, index) => {
+  return edited.map((node, index) => {
     if (matched[index]) return matched[index]!;
-    const previous = original.content?.[index];
+    const previous = original[index];
     return previous && !surviving.has(previous) ? preserveInlineStyle(previous, node) : node;
-  }) };
+  });
 }
 
 /** Parse with no clock, randomness or storage access, so source updates are deterministic. */
 function parseSource(source: string, base: ResumeDocument, preserveDocumentSettings: boolean): MarkdownImportResult {
-  if (typeof source !== 'string' || source.length > 2_000_000) throw new Error('Markdown 文件过大，最多支持 200 万个字符');
+  if (typeof source !== 'string' || source.length > MAX_MARKDOWN_LENGTH) throw new Error('Markdown 文件过大，最多支持 200 万个字符');
   const warnings = new Set<string>();
   const document: ResumeDocument = { ...base, profile: { name: '', title: '', email: '', phone: '', city: '', website: '', github: '', status: '', ...(base.profile.photoId ? { photoId: base.profile.photoId } : {}) }, sections: [], layout: { ...base.layout }, editorMode: 'markdown', markdownSource: source };
   // Legacy source can predate imported extra fields. Editing that source must retain them.
-  if (preserveDocumentSettings && base.profile.extraFields) document.profile.extraFields = base.profile.extraFields.map(field => ({ ...field }));
+  if (preserveDocumentSettings && base.profile.extraFields?.length) {
+    const previous = base.markdownSource ?? '';
+    const hadExtras = /@\[profileextra\]/i.test(previous) &&
+      analyzeMarkdownSource(previous).profileFields.some(field => field.key.toLowerCase() === 'profileextra');
+    if (!hadExtras) document.profile.extraFields = base.profile.extraFields.map(field => ({ ...field }));
+  }
   let section: ResumeSection | undefined, item: ResumeItem | undefined, fenced = false, codeFence: string | undefined, explicitTitle = false, explicitExtraFields = false;
   const bodies = new Map<string, string[]>();
   const previousSections = preserveDocumentSettings ? base.sections : [];
   const reservedIds = new Set(previousSections.flatMap(entry => [entry.id, ...entry.items.map(value => value.id)]));
   const usedIds = new Set<string>(), matchedSections = new Set<string>();
+  const lines = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  if (lines.length > 30000) throw new Error('Markdown 行数过多');
+  // An ID-less legacy section can have the same title as a newer, explicitly
+  // identified one. Their identities must not depend on which comes first.
+  const identified = new Set<string>();
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].includes('@[sectionId](') || !/^\s*:::\s*[\w\u4e00-\u9fff-]/.test(lines[i - 1])) continue;
+    const id = new Map(readFields(lines[i]).fields).get('sectionId');
+    if (id) identified.add(id);
+  }
   const previousBySection = new Map<string, ResumeSection>();
   const previousItems = new Map(previousSections.flatMap(entry => entry.items.map(value => [value.id, value] as const)));
   const taggedItems = new Set<string>();
@@ -232,12 +296,12 @@ function parseSource(source: string, base: ResumeDocument, preserveDocumentSetti
     section.items.push(item); bodies.set(item.id, []);
   };
   const startSection = (rawType: string, label?: string, sectionId?: string, itemId?: string) => {
-    const type = markdownSectionType(rawType);
-    const sectionTitle = label?.trim() || (type === 'custom' ? rawType : SECTION_LABELS[type]);
-    section = document.sections.find(entry => sectionId ? entry.id === sectionId : entry.type === type && entry.title === sectionTitle);
+    const { type, title: sectionTitle } = markdownSectionInfo(rawType, label);
+    section = document.sections.find(entry => sectionId ? entry.id === sectionId : !identified.has(entry.id) && entry.type === type && entry.title === sectionTitle);
     if (!section) {
-      if (document.sections.length >= 80) throw new Error('Markdown 模块过多');
-      const previous = sectionId ? previousSections.find(entry => entry.id === sectionId) : previousSections.find(entry => !matchedSections.has(entry.id) && entry.type === type && entry.title === sectionTitle) ?? previousSections.find(entry => !matchedSections.has(entry.id) && entry.type === type);
+      if (document.sections.length >= MAX_SECTIONS) throw new Error('Markdown 模块过多');
+      const available = (entry: ResumeSection) => !matchedSections.has(entry.id) && !identified.has(entry.id) && entry.type === type;
+      const previous = sectionId ? previousSections.find(entry => entry.id === sectionId) : previousSections.find(entry => available(entry) && entry.title === sectionTitle) ?? previousSections.find(available);
       const id = sectionId ?? previous?.id ?? allocateId('section'); usedIds.add(id);
       if (previous) { matchedSections.add(previous.id); previousBySection.set(id, previous); }
       section = { id, type, title: sectionTitle, visible: previous?.visible ?? true, pageBreakBefore: previous?.pageBreakBefore ?? false, items: [] }; document.sections.push(section);
@@ -290,8 +354,6 @@ function parseSource(source: string, base: ResumeDocument, preserveDocumentSetti
       if (range) { item!.startDate = range[1]; item!.dateSeparator = range[2]; item!.endDate = range[3]; } else item!.startDate = value;
     } else { appendBody(`${key}：${value}`); warnings.add('部分自定义元信息已保留为正文'); }
   };
-  const lines = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
-  if (lines.length > 30000) throw new Error('Markdown 行数过多');
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     const line = lines[lineIndex];
     if (codeFence) {
@@ -327,7 +389,7 @@ function parseSource(source: string, base: ResumeDocument, preserveDocumentSetti
   }
   if (!preserveDocumentSettings && document.profile.name && base.title === '导入的简历' && !explicitTitle) document.title = `${document.profile.name}的简历`;
   if (!document.sections.length) warnings.add('未识别到经历模块，可在编辑器中添加');
-  if (document.sections.reduce((count, entry) => count + entry.items.length, 0) > 1000) throw new Error('Markdown 条目过多');
+  if (document.sections.reduce((count, entry) => count + entry.items.length, 0) > MAX_ITEMS) throw new Error('Markdown 条目过多');
   if (!preserveDocumentSettings) document.layout = templateLayout(document.templateId, getPresentationMode(document));
   return { document: validateResumeDocument(document), warnings: [...warnings] };
 }
@@ -341,8 +403,20 @@ export function parseMarkdown(source: string, title = '导入的简历'): Markdo
 
 /** Merge source-derived content into a document without touching identity, photo or layout. */
 export function updateMarkdownSource(document: ResumeDocument, source: string): MarkdownUpdateResult {
-  if (typeof source !== 'string' || source.length > 2_000_000) throw new Error('Markdown 文件过大，最多支持 200 万个字符');
-  const base = validateResumeDocument(document);
+  if (typeof source !== 'string') throw new Error('Markdown 源码必须是文本');
+  // Allow editing an oversize paste back down to the limit. The live draft must
+  // stay available for .md download without being sent to the PDF renderer.
+  if (source.length > MAX_MARKDOWN_LENGTH) {
+    const result: MarkdownUpdateResult = {
+      document: { ...document, editorMode: 'markdown', markdownSource: source },
+      warnings: ['源码超过 200 万个字符，尚未保存。请先下载 Markdown 源文件，或精简后继续。'],
+      previewStale: true,
+    };
+    checkedSources.set(result.document, { warnings: result.warnings, previewStale: true });
+    return result;
+  }
+  const base = validateResumeDocument((document.markdownSource?.length ?? 0) > MAX_MARKDOWN_LENGTH
+    ? { ...document, markdownSource: undefined } : document);
   let result: MarkdownUpdateResult;
   try { result = { ...parseSource(source, base, true), previewStale: false }; }
   catch (error) {
@@ -421,6 +495,17 @@ export function getEditorMode(document: ResumeDocument): 'visual' | 'markdown' {
 /** Return saved source verbatim; generate text only for a legacy/visual document without source. */
 export function getMarkdownSource(document: ResumeDocument): string { return typeof document.markdownSource === 'string' ? document.markdownSource : exportStructuredMarkdown(document); }
 
+/** Patch only an explicit rename; loading a source file must retain its bytes. */
+export function renameResume(document: ResumeDocument, title: string): ResumeDocument {
+  if (title === document.title) return document;
+  if (document.markdownSource === undefined) return { ...document, title };
+  const markdownSource = withMarkdownTitle(document.markdownSource, title);
+  if (markdownSource.length > MAX_MARKDOWN_LENGTH && markdownSource.length > document.markdownSource.length) {
+    throw new Error('改名后源码超过 200 万个字符，请先精简内容。');
+  }
+  return { ...document, title, markdownSource };
+}
+
 function exportInline(node: RichNode): string {
   if (node.type === 'hardBreak') return '\n';
   let value = node.text?.replace(/[\\*_[\]`~]/g, char => `\\${char}`) ?? (node.content ?? []).map(exportInline).join('');
@@ -435,7 +520,7 @@ function exportInline(node: RichNode): string {
 }
 function exportBody(node: RichNode): string {
   if (node.type === 'doc') return (node.content ?? []).map(exportBody).join('\n\n');
-  if (node.type === 'bulletList' || node.type === 'orderedList') return (node.content ?? []).map((item, index) => `${node.type === 'bulletList' ? '-' : `${Number(node.attrs?.start ?? 1) + index}.`} ${(item.content ?? []).map(exportBody).join('\n  ').replace(/\n/g, '\n  ')}`).join('\n');
+  if (node.type === 'bulletList' || node.type === 'orderedList') return (node.content ?? []).map((item, index) => `${node.type === 'bulletList' ? '-' : `${Number(node.attrs?.start ?? 1) + index}.`} ${(item.content ?? []).map(exportBody).join('\n').replace(/\n/g, '\n  ')}`).join('\n');
   if (node.type === 'heading') return `${'#'.repeat(Math.min(6, Math.max(1, Number(node.attrs?.level ?? 3))))} ${exportInline(node)}`;
   if (node.type === 'blockquote') return (node.content ?? []).map(exportBody).join('\n').split('\n').map(line => `> ${line}`).join('\n');
   if (node.type === 'codeBlock') return `\`\`\`\n${(node.content ?? []).map(child => child.text ?? '').join('')}\n\`\`\``;
@@ -466,6 +551,7 @@ export function exportStructuredMarkdown(input: ResumeDocument): string {
 /** Only an explicit design change needs a metadata patch in the downloaded source. */
 export function exportMarkdown(document: ResumeDocument): string {
   if (document.markdownSource === undefined) return exportStructuredMarkdown(document);
+  if (document.markdownSource.length > MAX_MARKDOWN_LENGTH) return document.markdownSource;
   return document.markdownExportTemplate
     ? withMarkdownTemplate(document.markdownSource, document.templateId, getPresentationMode(document))
     : document.markdownSource;

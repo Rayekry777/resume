@@ -162,8 +162,44 @@
   .reference-editor .editor-header .editor-mode-control{padding:0 7px;flex-shrink:0}
 }
 
-@media (max-width: 1050px) {
+@media (max-width: 1200px) {
   .reference-editor .editor-pwa:has(.pwa-update) { display: block; position: fixed; right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); z-index: 12; }
   .reference-editor .editor-pwa:has(.pwa-update) .pwa-status > :not(.pwa-update) { display: none; }
   .reference-editor .pwa-status .pwa-update { min-height: 34px; padding: 0 12px; border: 1px solid #d7dcf4; border-radius: 6px; background: #fff; color: #4358c7; }
 }
+.preview-indicator {
+  position: sticky;
+  top: 4px;
+  z-index: 2;
+  height: 0;
+  text-align: left;
+  pointer-events: none;
+}
+.preview-indicator .preview-progress {
+  padding: 4px 8px;
+  color: #465475;
+  background: #f3f5fe;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.reference-editor .preview-bottom.compact-actions {
+  min-height: 38px;
+  font-size: 12px;
+  color: #525b70;
+}
+.compact-actions span { margin-right: auto; }
+.compact-actions button { min-height: 34px; }
+.compact-actions button:disabled { color: #9095a8; cursor: not-allowed; }
+.photo-warning {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 4px 12px;
+  padding: 4px;
+  background: #fff3e3;
+  color: #854713;
+  font-size: 12px;
+}
+.photo-warning button { background: transparent; border: 0; color: inherit; text-decoration: underline; min-height: 30px; }

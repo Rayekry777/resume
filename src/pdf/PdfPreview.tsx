@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 import { createPdfReader, type OpenPdf, type PdfReader } from './pdfReader';
 
 export interface PdfPreviewProps { blob: Blob | null; loading: boolean; error?: string; onPageCount?: (count: number) => void; className?: string; scale?: number }
 
-function PdfPage({ document, number, scale }: { document: PDFDocumentProxy; number: number; scale: number }): React.ReactElement {
+function PdfPage({ document, number, scale, onPaint }: { document: PDFDocumentProxy; number: number; scale: number; onPaint: (delta: number) => void }): React.ReactElement {
   const container = useRef<HTMLDivElement>(null);
   const raster = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [width, setWidth] = useState(595);
   const [ratio, setRatio] = useState(297 / 210);
   const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
     const element = container.current;
     const host = raster.current;
@@ -28,11 +29,17 @@ function PdfPage({ document, number, scale }: { document: PDFDocumentProxy; numb
     if (intersection) intersection.observe(element); else setVisible(true);
     return () => { window.clearTimeout(timeout); resize?.disconnect(); intersection?.disconnect(); if (host) clearRaster(host); };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = raster.current;
     if (!host) return;
-    if (!visible) { clearRaster(host); return; }
+    if (!visible) { clearRaster(host); setError(''); return; }
     let disposed = false;
+    let pending = true;
+    onPaint(1);
+    function finish() {
+      if (pending) onPaint(-1);
+      pending = false;
+    }
     let task: RenderTask | undefined;
     let page: PDFPageProxy | undefined;
     let target: HTMLCanvasElement | undefined;
@@ -60,16 +67,19 @@ function PdfPage({ document, number, scale }: { document: PDFDocumentProxy; numb
         host.replaceChildren(target);
         target = undefined;
       });
-    }).catch(reason => {
-      if (!disposed && reason?.name !== 'RenderingCancelledException') setError('这一页暂时无法预览，请重新打开简历');
+    }).catch(() => {
+      if (disposed) return;
+      clearRaster(host);
+      setError('这一页暂时无法预览');
     }).finally(() => {
+      finish();
       if (target) { target.width = 0; target.height = 0; }
     });
-    return () => { disposed = true; task?.cancel(); void page?.cleanup(); };
-  }, [document, number, visible, width]);
+    return () => { disposed = true; finish(); task?.cancel(); void page?.cleanup(); };
+  }, [document, number, visible, width, retry, onPaint]);
   return <div className="pdf-page" ref={container} style={{ position: 'relative', width: `${scale * 100}%`, maxWidth: 'none', aspectRatio: `1 / ${ratio}`, background: '#fff', boxShadow: '0 3px 18px #29313d14', margin: '0 auto 22px', flexShrink: 0 }} aria-label={`简历第 ${number} 页`}>
     <div ref={raster} style={{ width: '100%', height: '100%' }} />
-    {error && <p role="alert" style={{ position: 'absolute', inset: '40% 12px auto', fontSize: 13, color: '#9d4b50' }}>{error}</p>}
+    {error && <p role="alert" style={{ position: 'absolute', inset: '40% 12px auto', textAlign: 'center', fontSize: 13, color: '#9d4b50' }}>{error} <button className="text-button" onClick={() => setRetry(value => value + 1)}>重试</button></p>}
     <span style={{ position: 'absolute', bottom: 1, left: 'calc(100% + 5px)', fontSize: 10, color: '#9ba2ae' }} aria-hidden="true">{number}</span>
   </div>;
 }
@@ -83,6 +93,9 @@ export function PdfPreview({ blob, loading, error, onPageCount, className = '', 
   const [loaded, setLoaded] = useState<{ document: PDFDocumentProxy; file: OpenPdf; blob: Blob } | null>(null);
   const document = loaded?.document ?? null;
   const [loadError, setLoadError] = useState('');
+  const [paintCount, setPaintCount] = useState(0);
+  const onPaint = useCallback((delta: number) => setPaintCount(count => count + delta), []);
+  const [retry, setRetry] = useState(0);
   const callback = useRef(onPageCount);
   callback.current = onPageCount;
   const reader = useRef<PdfReader | undefined>(undefined);
@@ -113,14 +126,14 @@ export function PdfPreview({ blob, loading, error, onPageCount, className = '', 
       if (!disposed) setLoadError(reason instanceof Error ? reason.message : '预览加载失败');
     });
     return () => { disposed = true; if (!handedToPreview) void file?.release(); };
-  }, [blob]);
+  }, [blob, retry]);
   const shownError = error || loadError;
-  const updating = !shownError && (loading || (!!blob && loaded?.blob !== blob));
+  const updating = !shownError && (loading || (!!blob && loaded?.blob !== blob) || paintCount > 0);
   return <div className={`pdf-preview ${className}`} aria-busy={updating} style={{ position: 'relative', width: '100%', minWidth: 0 }}>
-    {shownError && <div role="alert" className="pdf-error" style={{ padding: 14, marginBottom: 14, color: '#9d4b50', background: '#fff3f2', borderRadius: 8 }}>排版遇到问题：{shownError}</div>}
+    {shownError && <div role="alert" className="pdf-error" style={{ padding: 14, marginBottom: 14, color: '#9d4b50', background: '#fff3f2', borderRadius: 8 }}>排版遇到问题：{shownError}{document && '，下方为上次预览。'}{!error && <button className="text-button" onClick={() => setRetry(value => value + 1)}>重试</button>}</div>}
     {!document && !shownError && <div className="pdf-placeholder" style={{ background: 'white', aspectRatio: '210 / 297', display: 'grid', placeItems: 'center', color: '#8a93a3', fontSize: 14 }}>{loading ? '正在排版你的简历…' : '简历预览'}</div>}
-    {document && updating && <span className="preview-progress" role="status" style={{ position:'absolute', top:8, right:8, zIndex:1, padding:'3px 8px', borderRadius:4, background:'#f5f6fb', color:'#525b70', fontSize:12 }}>正在更新预览…</span>}
-    {document && Array.from({ length: document.numPages }, (_, index) => <PdfPage key={index} document={document} number={index + 1} scale={scale} />)}
+    {document && updating && <div className="preview-indicator"><span className="preview-progress" role="status">正在更新预览…</span></div>}
+    {document && Array.from({ length: document.numPages }, (_, index) => <PdfPage key={index} document={document} number={index + 1} scale={scale} onPaint={onPaint} />)}
   </div>;
 }
 

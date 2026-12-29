@@ -66,12 +66,11 @@ export function useResumePdf(resume: ResumeDocument | null): ResumePdfState {
           if (!photoDataUrl) {
             const asset = await getAsset(id);
             if (current !== generation.current) return;
-            if (asset) {
-              photoDataUrl = await normalizePdfPhoto(asset.blob);
-              if (current !== generation.current) return;
-              photos.current.set(id, photoDataUrl);
-              if (photos.current.size > 8) photos.current.delete(photos.current.keys().next().value!);
-            }
+            if (!asset) throw new Error('本地照片缺失，请重新选择照片或移除头像');
+            photoDataUrl = await normalizePdfPhoto(asset.blob);
+            if (current !== generation.current) return;
+            photos.current.set(id, photoDataUrl);
+            if (photos.current.size > 8) photos.current.delete(photos.current.keys().next().value!);
           }
         }
         if (current !== generation.current) return;

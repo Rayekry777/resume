@@ -1,4 +1,5 @@
 import { openDB } from 'idb';
+import { MAX_ITEMS, MAX_MARKDOWN_LENGTH, MAX_SECTIONS } from './limits';
 import type { DBSchema, IDBPDatabase, IDBPTransaction } from 'idb';
 import { DEFAULT_LAYOUT } from '../model';
 import type { ResumeAsset, ResumeDocument, ResumeItem, ResumeProfileExtraField, ResumeSection, ResumeSnapshot, RichNode, SectionType } from '../model';
@@ -59,6 +60,11 @@ export class ConflictError extends Error {
   constructor(current: ResumeDocument) { super('这份简历已在另一个页面中更新，请保留副本或重新载入'); this.name = 'ConflictError'; this.current = current; }
 }
 
+/** A missing record cannot be resolved by the ordinary revision-conflict path. */
+export class MissingResumeError extends Error {
+  constructor() { super('这份简历已不存在，请将内容保存为新的副本'); this.name = 'MissingResumeError'; }
+}
+
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function text(value: unknown, field: string, limit = 2000): string {
   if (typeof value !== 'string' || value.length > limit) throw new Error(`简历字段“${field}”无效或过长`); return value;
@@ -104,6 +110,7 @@ export function sanitizeRichText(value: unknown): RichNode {
   function visit(input: unknown, depth: number): RichNode | undefined {
     if (++count > 12000 || depth > 20) throw new Error('富文本内容过大或嵌套过深');
     if (!record(input) || typeof input.type !== 'string' || !nodeTypes.has(input.type)) return undefined;
+    if (input.type === 'text' && input.text === '') return undefined;
     const node: RichNode = { type: input.type };
     if (input.type === 'text') node.text = text(input.text, '正文', 200000);
     if (Array.isArray(input.content)) {
@@ -143,7 +150,7 @@ export function sanitizeRichText(value: unknown): RichNode {
 /** Validate and rebuild all objects from known fields before storage or import. */
 export function validateResumeDocument(value: unknown, warnings: string[] = []): ResumeDocument {
   if (!record(value) || value.schemaVersion !== 1) throw new Error('不支持的简历数据版本');
-  if (!record(value.profile) || !record(value.layout) || !Array.isArray(value.sections) || value.sections.length > 80) throw new Error('简历数据缺少有效的基本信息、布局或模块');
+  if (!record(value.profile) || !record(value.layout) || !Array.isArray(value.sections) || value.sections.length > MAX_SECTIONS) throw new Error('简历数据缺少有效的基本信息、布局或模块');
   const p = value.profile;
   const profile = {
     name: text(p.name, '姓名'), title: text(p.title, '求职意向'), email: text(p.email, '邮箱'), phone: text(p.phone, '电话'), city: text(p.city, '城市'),
@@ -156,7 +163,7 @@ export function validateResumeDocument(value: unknown, warnings: string[] = []):
   let totalItems = 0;
   const sectionTypes = new Set<SectionType>(['education', 'experience', 'project', 'skill', 'award', 'research', 'portfolio', 'summary', 'custom']);
   const sections: ResumeSection[] = value.sections.map(input => {
-    if (!record(input) || !sectionTypes.has(input.type as SectionType) || typeof input.visible !== 'boolean' || typeof input.pageBreakBefore !== 'boolean' || !Array.isArray(input.items) || (totalItems += input.items.length) > 1000) throw new Error('简历模块或条目格式无效');
+    if (!record(input) || !sectionTypes.has(input.type as SectionType) || typeof input.visible !== 'boolean' || typeof input.pageBreakBefore !== 'boolean' || !Array.isArray(input.items) || (totalItems += input.items.length) > MAX_ITEMS) throw new Error('简历模块或条目格式无效');
     const items: ResumeItem[] = input.items.map(item => {
       if (!record(item)) throw new Error('简历条目格式无效');
       return { id: uniqueId(item.id, '条目 ID'), title: text(item.title, '条目标题'), subtitle: text(item.subtitle, '副标题'), location: text(item.location, '地点'), startDate: text(item.startDate, '开始日期', 100), endDate: text(item.endDate, '结束日期', 100), ...(item.dateSeparator === undefined ? {} : { dateSeparator: text(item.dateSeparator, '日期分隔符', 100) }), url: sanitizeLinkText(text(item.url, '条目链接')), description: sanitizeRichText(item.description) };
@@ -189,7 +196,7 @@ export function validateResumeDocument(value: unknown, warnings: string[] = []):
     doc.presentationMode = value.presentationMode;
   }
   if (value.markdownSource !== undefined) {
-    doc.markdownSource = text(value.markdownSource, 'Markdown 源码', 2_000_000);
+    doc.markdownSource = text(value.markdownSource, 'Markdown 源码', MAX_MARKDOWN_LENGTH);
     // Tolerate additive source fields from a version-1 backup without a mode field.
     doc.editorMode ??= 'markdown';
   }
@@ -205,6 +212,10 @@ export async function loadResumes(includeDeleted = false): Promise<ResumeDocumen
 export async function getResume(id: string): Promise<ResumeDocument | undefined> {
   const document = await (await getDatabase()).get('resumes', id);
   return document && readStoredResume(document);
+}
+/** A suspended tab needs only existence, not a potentially very large document. */
+export async function resumeExists(id:string):Promise<boolean> {
+  return (await (await getDatabase()).getKey('resumes',id)) !== undefined;
 }
 
 function readStoredResume(document: ResumeDocument): ResumeDocument {
@@ -234,7 +245,7 @@ async function commitDocument(tx: WriteTransaction, input: ResumeDocument, curre
         for (const old of history.slice(20)) await snapshots.delete(old.id);
       }
     }
-  } else if (input.revision !== 0) throw new Error('这份简历已不存在，请将内容保存为新的副本');
+  } else if (input.revision !== 0) throw new MissingResumeError();
   const saved: ResumeDocument = { ...input, createdAt: current?.createdAt ?? input.createdAt, updatedAt: Date.now(), revision: (current?.revision ?? 0) + 1 };
   await tx.objectStore('resumes').put(saved); return saved;
 }
@@ -358,6 +369,17 @@ export async function getAsset(id: string): Promise<ResumeAsset | undefined> {
   if (!asset || 'blob' in asset) return asset;
   const { bytes, type, ...metadata } = asset;
   return { ...metadata, blob:new Blob([bytes], {type}) };
+}
+
+/** Check references in one read transaction without decoding or copying the photo blobs. */
+export async function missingPhotoIds(ids: Set<string>): Promise<Set<string>> {
+  const db=await getDatabase();
+  const tx=db.transaction('assets');
+  const missing=new Set<string>();
+  await Promise.all([...ids].map(async id=>{
+    if(await tx.store.getKey(id)===undefined)missing.add(id);
+  }).concat(tx.done));
+  return missing;
 }
 
 /** Commit an already validated backup in one transaction; document collisions become copies. */

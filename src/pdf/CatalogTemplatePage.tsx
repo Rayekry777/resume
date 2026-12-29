@@ -10,6 +10,7 @@ interface PageProps {
   document: ResumeDocument;
   design: MarkdownDesign;
   photo?: string;
+  lastItems: ReadonlySet<ResumeItem>;
   renderBody: (item: ResumeItem) => React.ReactElement;
 }
 const pageWidth = 595.28;
@@ -124,7 +125,7 @@ function Entry({ item, renderBody, document, narrow, ink, accent }: Pick<PagePro
   const date = [item.startDate, item.endDate].filter(Boolean).join(item.dateSeparator ?? ' – ');
   const details = [item.subtitle, item.location].filter(Boolean).join('  ·  ');
   const url = item.url && safePdfLink(item.url);
-  return <View style={{ marginBottom: pt(6) }}>
+  return <View>
     {(item.title || date) && <View wrap={false} minPresenceAhead={size * 1.65} style={{ flexDirection: narrow ? 'column' : 'row', alignItems: 'flex-start' }}>
       {item.title && <Text style={{ flexGrow: 1, flexShrink: 1, fontWeight: 700, fontSize: size + 1.2, color: ink }}>{item.title}</Text>}
       {date && <Text style={{ fontSize: Math.max(7,size-1), lineHeight: 1.6, paddingLeft: narrow ? 0 : 5, color: ink }}>{date}</Text>}
@@ -148,12 +149,16 @@ export function CatalogTemplatePage(props: PageProps) {
     const dark = Boolean(narrow && side?.dark);
     const ink = dark ? contrast(accent) : '#30343a';
     const labelWidth = labels ? pt(design.section === 'label' ? 126 : 98) : 0;
-    return <View key={section.id} break={section.pageBreakBefore} style={{ color: ink, marginTop: layout.sectionGap + (layout.titleTopGap || 0), ...(!side ? { marginLeft: left, marginRight: right } : {}) }}>
+    const lastItem = section.items.at(-1);
+    // Only reserve the trailing gap if another section follows in this column.
+    const after = !lastItem || props.lastItems.has(lastItem) ? 0 : pt(6) + (labels ? layout.titleGap : 0);
+    return <View key={section.id} break={section.pageBreakBefore} style={{ color: ink, flexDirection: labels ? 'row' : 'column', marginTop: layout.sectionGap + (layout.titleTopGap || 0), ...(!side ? { marginLeft: left, marginRight: right } : {}) }}>
       <View minPresenceAhead={labels ? 0 : layout.fontSize * 2 + layout.titleGap} style={{ marginBottom: layout.titleGap,
-        ...(labels ? { position: 'absolute', left: 0, top: 0, width: labelWidth, paddingRight: 7 } : {}) }}>
+        ...(labels ? { width: labelWidth, paddingRight: 7 } : {}) }}>
         <Heading section={section} design={design} accent={accent} onDark={dark}/>
       </View>
-      <View style={{ paddingLeft: layout.contentIndent || 0, ...(labels ? { marginLeft: labelWidth, minHeight: pt(design.headingSize) * 1.5 + layout.titleGap, paddingBottom: layout.titleGap } : {}),
+      <View style={{ paddingLeft: layout.contentIndent || 0, rowGap: pt(6), paddingBottom: after,
+        ...(labels ? { flex: 1, minHeight: pt(design.headingSize) * 1.5 + layout.titleGap } : {}),
         ...(design.section === 'label-rule' ? { borderLeftWidth: 1, borderLeftColor: accent, paddingLeft: pt(12) + (layout.contentIndent || 0) } : {}) }}>
         {section.items.map(item => <Entry key={item.id} {...props} item={item} narrow={narrow} ink={ink} accent={dark ? ink : accent}/>)}
       </View>

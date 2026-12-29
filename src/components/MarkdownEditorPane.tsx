@@ -3,7 +3,9 @@ import { ArrowDown, ArrowUp, Award, BookOpen, BriefcaseBusiness, ChevronDown, Co
 import type { LucideIcon } from 'lucide-react';
 import type { ResumeDocument } from '../model';
 import { getMarkdownSource, getSourceStatus, updateMarkdownSource } from '../lib/markdown';
-import { analyzeMarkdownSource, appendMarkdownBlock, insertMarkdownProfileField, matchMarkdownLineEndings, moveMarkdownBlock, removeMarkdownBlock, replaceMarkdownField, replaceMarkdownText } from '../lib/markdownSource';
+import { analyzeMarkdownSource, appendMarkdownBlock, insertMarkdownProfileField, matchMarkdownLineEndings, replaceMarkdownField, replaceMarkdownText } from '../lib/markdownSource';
+import { editOutline, markdownModules, type MarkdownModule, type OutlineAction } from '../lib/markdownOutline';
+import { MAX_ITEMS, MAX_MARKDOWN_LENGTH, MAX_SECTIONS } from '../lib/limits';
 import type { MarkdownSourceField, MarkdownSourceRegion } from '../lib/markdownSource';
 import Modal from './Modal';
 import ActionMenu from './ActionMenu';
@@ -67,14 +69,17 @@ export default function MarkdownEditorPane({ document: resume, onUpdate, onChoos
     try { return sessionStorage.getItem(`markdown-view:${resume.id}`) === 'source' ? 'source' : 'edit'; }
     catch { return 'edit'; }
   });
-  const mode = resume.markdownView ?? legacyMode;
   const [localError, setLocalError] = useState('');
   const source = getMarkdownSource(resume);
-  const analysis = useMemo(() => analyzeMarkdownSource(source), [source]);
+  const oversized = source.length > MAX_MARKDOWN_LENGTH;
+  const mode = oversized ? 'source' : resume.markdownView ?? legacyMode;
+  const analysis = useMemo(() => analyzeMarkdownSource(oversized ? '' : source), [source, oversized]);
+  const modules = useMemo(() => markdownModules(resume, analysis.blocks), [resume.sections, analysis]);
+  const firstBlocks = new Map(modules.map(group => [group.blocks[0], group]));
   const profileFields = analysis.profileFields.filter(isProfileField);
   const projection = getSourceStatus(resume);
-  const sourceHighlight = useMemo(() => mode === 'source' ? highlightedSource(source) : null, [source, mode]);
-  const [pendingRemoval, setPendingRemoval] = useState<{block: MarkdownSourceRegion; text: string} | null>(null);
+  const sourceHighlight = useMemo(() => mode === 'source' ? oversized ? source : highlightedSource(source) : null, [source, mode, oversized]);
+  const [pendingRemoval, setPendingRemoval] = useState<{action: OutlineAction; source: string; label: string} | null>(null);
   const highlight = useRef<HTMLPreElement>(null);
   const sourceInput = useRef<HTMLTextAreaElement>(null);
   const pane = useRef<HTMLElement>(null);
@@ -125,21 +130,40 @@ export default function MarkdownEditorPane({ document: resume, onUpdate, onChoos
   }
 
   function addModule(module: typeof MODULES[number]) {
-    changeSource(current => appendMarkdownBlock(current, module.type, module.title, module.fields));
+    if (resume.sections.length >= MAX_SECTIONS) { setLocalError(`最多添加 ${MAX_SECTIONS} 个模块，请先删除不需要的模块。`); return; }
+    if (resume.sections.reduce((sum, section) => sum + section.items.length, 0) >= MAX_ITEMS) { setLocalError(`条目已达 ${MAX_ITEMS} 项上限。`); return; }
+    const duplicate = resume.sections.some(section => section.title === module.title);
+    changeSource(current => appendMarkdownBlock(current, module.type, module.title, module.fields, duplicate));
     jumpTo(analysis.blocks.length);
   }
-  function removeBlock(block: MarkdownSourceRegion, original = source.slice(block.start, block.end)) {
-    changeSource(current => {
-      const candidate = analyzeMarkdownSource(current).blocks[block.index];
-      if (!candidate || current.slice(candidate.start, candidate.end) !== original) throw new Error('模块已更新，请重新选择。');
-      return removeMarkdownBlock(current, block.index);
-    });
+  function applyAction(action: OutlineAction, original = source) {
+    try {
+      onUpdate(current => {
+        if (current.id !== resume.id || getMarkdownSource(current) !== original) throw new Error('源码已更新，请重新选择。');
+        return editOutline(current, modules, action);
+      });
+      setLocalError('');
+    } catch (error) { setLocalError(error instanceof Error ? error.message : '操作失败，请重新选择。'); }
   }
-  function requestRemoval(block: MarkdownSourceRegion) {
-    const containsContent = block.textParts.some(part => part.text.trim()) ||
-      block.fields.some(field => isModuleField(field, block.type) && field.value.trim());
-    if (containsContent) setPendingRemoval({block, text:source.slice(block.start, block.end)});
-    else removeBlock(block);
+  function actions(group: MarkdownModule, itemIndex?: number) {
+    const { section, blocks } = group;
+    const item = itemIndex !== undefined ? section.items[itemIndex] : undefined;
+    const index = itemIndex ?? modules.indexOf(group);
+    const count = item ? section.items.length : modules.length;
+    const label = item ? `${section.title}第${index + 1}项` : section.title;
+    const target = { sectionId: section.id, itemId: item?.id };
+    const requestRemoval = () => {
+      const action: OutlineAction = { ...target, direction: 'delete' };
+      const hasContent = blocks.some(block => block.textParts.some(part => part.text.trim()) ||
+        block.fields.some(field => isModuleField(field, block.type) && field.value.trim()));
+      if (hasContent) setPendingRemoval({ action, source, label: item?.title || label });
+      else applyAction(action);
+    };
+    return <>
+      <button type="button" aria-label={`上移${label}`} title="上移" disabled={projection.previewStale || index === 0} onClick={() => applyAction({ ...target, direction: -1 })}><ArrowUp size={15}/></button>
+      <button type="button" aria-label={`下移${label}`} title="下移" disabled={projection.previewStale || index === count - 1} onClick={() => applyAction({ ...target, direction: 1 })}><ArrowDown size={15}/></button>
+      <button type="button" aria-label={`删除${label}`} title={item ? '删除此项' : '删除模块'} disabled={projection.previewStale} onClick={requestRemoval}><Trash2 size={15}/></button>
+    </>;
   }
 
   function changeSource(change: (current: string) => string) {
@@ -165,17 +189,33 @@ export default function MarkdownEditorPane({ document: resume, onUpdate, onChoos
     const parts = populated.length ? populated : [region.textParts.at(-1)!];
     return <div className="md-card-bodies">{parts.map(part => <textarea key={part.location.textIndex} className="md-card-body-input" aria-label={region.kind === 'block' ? `${region.title || MODULES.find(module => module.type === region.type)?.title || region.type} Markdown 正文` : 'Markdown 正文'} value={part.text} rows={Math.max(3, part.text.split(/\r\n|\r|\n/).length)} spellCheck={false} placeholder="填写内容" onChange={event => { const value = event.target.value; changeSource(current => replaceMarkdownText(current, part.location, value)); }} />)}</div>;
   }
-  function blockCard(region: MarkdownSourceRegion) {
-    const module = MODULES.find(entry => entry.type === region.type), Icon = module?.icon ?? FileText, title = region.title || module?.title || region.type;
-    const fields = region.fields.filter(field => isModuleField(field, region.type));
-    return <section className="md-edit-card" data-md-block={region.index} tabIndex={-1} key={`block-${region.index}`}>
-      <header className="md-card-header"><div className="md-card-title"><Icon size={17} /><h3>{title}</h3>{!region.closed && <span className="md-unclosed-label">源码未闭合</span>}</div><div className="md-card-actions">
-        <button type="button" aria-label={`上移${title}`} title="上移模块" disabled={region.index === 0} onClick={() => changeSource(current => moveMarkdownBlock(current, region.index, -1))}><ArrowUp size={15} /></button>
-        <button type="button" aria-label={`下移${title}`} title="下移模块" disabled={region.index === analysis.blocks.length - 1} onClick={() => changeSource(current => moveMarkdownBlock(current, region.index, 1))}><ArrowDown size={15} /></button>
-        <button type="button" aria-label={`删除${title}`} title="删除模块" onClick={() => requestRemoval(region)}><Trash2 size={15} /></button>
-      </div></header>
-      {!!fields.length && <div className="md-field-chips">{fields.map(field => fieldChip(field, region.type))}</div>}
-      {bodyInputs(region)}
+  function itemControls(group: MarkdownModule, index: number, drawer = false) {
+    const item = group.section.items[index];
+    if (group.section.items.length === 1 && !item.title &&
+        !group.blocks.some(block => block.textParts.some(part => part.text.trim()))) return null;
+    return <div key={item.id} className={drawer ? 'md-drawer-item md-item-row' : 'md-card-header md-item-row'}>
+      <span>{index + 1}. {item.title || '未命名条目'}</span>
+      {drawer ? actions(group, index) : <div className="md-card-actions">{actions(group, index)}</div>}
+    </div>;
+  }
+  function blockCard(group: MarkdownModule) {
+    const { blocks, section } = group;
+    const first = blocks[0];
+    const Icon = MODULES.find(entry => entry.type === first.type)?.icon ?? FileText;
+    const separate = blocks.length === section.items.length;
+    return <section className="md-edit-card" data-md-block={first.index} tabIndex={-1} key={section.id}>
+      <header className="md-card-header"><div className="md-card-title"><Icon size={17} /><h3>{section.title}</h3>{blocks.some(block => !block.closed) && <span className="md-unclosed-label">源码未闭合</span>}</div>
+        <div className="md-card-actions">{actions(group)}</div>
+      </header>
+      {!separate && section.items.map((_, index) => itemControls(group, index))}
+      {blocks.map((block, index) => {
+        const fields = block.fields.filter(field => isModuleField(field, block.type));
+        return <div key={separate ? section.items[index].id : block.index}>
+          {separate && itemControls(group, index)}
+          {!!fields.length && <div className="md-field-chips">{fields.map(field => fieldChip(field, block.type))}</div>}
+          {bodyInputs(block)}
+        </div>;
+      })}
     </section>;
   }
   function infoMenu() {
@@ -183,9 +223,9 @@ export default function MarkdownEditorPane({ document: resume, onUpdate, onChoos
   }
   return <section className="markdown-editor-pane" aria-label="Markdown 简历编辑器" ref={pane}>
     <div className="md-editor-tools">
-      <div className="md-mode-switch" role="group" aria-label="Markdown 编辑视图"><button type="button" aria-pressed={mode === 'edit'} className={mode === 'edit' ? 'active' : ''} onClick={() => chooseMode('edit')}><FileText size={15} />编辑模式</button><button type="button" aria-pressed={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => chooseMode('source')}><Code2 size={15} />源码模式</button></div>
-      <div className="md-module-buttons" aria-label="插入简历模块">{MODULES.map(module => <button type="button" key={`${module.type}-${module.title}`} onClick={() => addModule(module)}><Plus size={12} /><span>{module.title}</span></button>)}</div>
-      <div className="md-source-actions">{mode === 'source' && infoMenu()}<button type="button" className="md-upload-photo" disabled={photoBusy} onClick={onChoosePhoto}><ImagePlus size={14} /><span>{photoBusy?'处理中':'上传头像'}</span></button></div>
+      <div className="md-mode-switch" role="group" aria-label="Markdown 编辑视图"><button type="button" disabled={oversized} aria-pressed={mode === 'edit'} className={mode === 'edit' ? 'active' : ''} onClick={() => chooseMode('edit')}><FileText size={15} />编辑模式</button><button type="button" aria-pressed={mode === 'source'} className={mode === 'source' ? 'active' : ''} onClick={() => chooseMode('source')}><Code2 size={15} />源码模式</button></div>
+      <div className="md-module-buttons" aria-label="插入简历模块">{MODULES.map(module => <button type="button" disabled={oversized} key={`${module.type}-${module.title}`} onClick={() => addModule(module)}><Plus size={12} /><span>{module.title}</span></button>)}</div>
+      <div className="md-source-actions">{mode === 'source' && !oversized && infoMenu()}<button type="button" className="md-upload-photo" disabled={photoBusy || oversized} onClick={onChoosePhoto}><ImagePlus size={14} /><span>{photoBusy?'处理中':'上传头像'}</span></button></div>
     </div>
     {(localError || projection.warnings.length > 0) && <div className={`md-editor-warning ${localError || projection.previewStale ? 'md-editor-warning-error' : ''}`} role={localError || projection.previewStale ? 'alert' : 'status'}>{localError || projection.warnings.join(' ')}</div>}
     {mode === 'source' ? <div className="md-source-wrap">
@@ -195,29 +235,37 @@ export default function MarkdownEditorPane({ document: resume, onUpdate, onChoos
       <section className="md-edit-card md-profile-card" data-md-block="profile" tabIndex={-1}><header className="md-card-header"><div className="md-card-title"><UserRound size={17} /><h3>基本信息</h3></div>{infoMenu()}</header>
         {!!profileFields.length && <div className="md-field-chips">{profileFields.map(field => fieldChip(field))}</div>}
       </section>
-      {analysis.regions.map(region => region.kind === 'block' ? blockCard(region) : region.textParts.some(part => part.text.trim()) || !analysis.blocks.length ? <section className="md-edit-card md-prose-card" key={`outside-${region.index}`}><header className="md-card-header"><div className="md-card-title"><FileText size={17} /><h3>正文</h3></div></header>{bodyInputs(region)}</section> : null)}
+      {analysis.regions.map(region => {
+        if (region.kind === 'block') {
+          const group = firstBlocks.get(region);
+          return group ? blockCard(group) : null;
+        }
+        if (analysis.blocks.length && !region.textParts.some(part => part.text.trim())) return null;
+        return <section className="md-edit-card md-prose-card" key={`outside-${region.index}`}><header className="md-card-header"><div className="md-card-title"><FileText size={17} /><h3>正文</h3></div></header>{bodyInputs(region)}</section>;
+      })}
     </div>}
     {modulesOpen && onCloseModules && <Modal title="简历模块" onClose={onCloseModules} className="mobile-modules-modal md-modules-modal">
       <button className="md-drawer-jump" onClick={() => jumpTo('profile')}><UserRound size={17}/>基本信息</button>
-      {analysis.blocks.map(block => {
-        const definition = MODULES.find(module => module.type === block.type);
-        const title = block.title || definition?.title || block.type;
-        const Icon = definition?.icon ?? FileText;
-        return <div className="md-drawer-row" key={block.index}>
-          <button className="md-drawer-jump" onClick={() => jumpTo(block.index)}><Icon size={17}/><span>{title}</span></button>
-          <button aria-label={`上移${title}`} disabled={block.index === 0} onClick={() => changeSource(current => moveMarkdownBlock(current, block.index, -1))}><ArrowUp size={16}/></button>
-          <button aria-label={`下移${title}`} disabled={block.index === analysis.blocks.length - 1} onClick={() => changeSource(current => moveMarkdownBlock(current, block.index, 1))}><ArrowDown size={16}/></button>
-          <button aria-label={`删除${title}`} onClick={() => requestRemoval(block)}><Trash2 size={15}/></button>
+      {localError && <div role="alert" className="md-editor-warning md-editor-warning-error">{localError}</div>}
+      {modules.map(group => {
+        const block = group.blocks[0];
+        const Icon = MODULES.find(module => module.type === block.type)?.icon ?? FileText;
+        return <div key={group.section.id}>
+          <div className="md-drawer-row">
+            <button className="md-drawer-jump" onClick={() => jumpTo(block.index)}><Icon size={17}/><span>{group.section.title}</span></button>
+            {actions(group)}
+          </div>
+          {group.section.items.map((_, index) => itemControls(group, index, true))}
         </div>;
       })}
       <details className="md-drawer-add"><summary><Plus size={15}/>添加模块</summary><div className="add-module-grid">
-        {MODULES.map(module => <button key={module.type} onClick={() => addModule(module)}><module.icon size={16}/>{module.title}</button>)}
+        {MODULES.map(module => <button key={module.type} disabled={oversized} onClick={() => addModule(module)}><module.icon size={16}/>{module.title}</button>)}
       </div></details>
     </Modal>}
-    {pendingRemoval && <Modal title="移除这个模块？" onClose={() => setPendingRemoval(null)}>
-      <p>「{pendingRemoval.block.title || MODULES.find(module => module.type === pendingRemoval.block.type)?.title || pendingRemoval.block.type}」及其正文将从简历中移除。</p>
-      <div className="modal-actions"><button className="button secondary" onClick={() => setPendingRemoval(null)}>保留模块</button>
-        <button className="button danger" onClick={() => { removeBlock(pendingRemoval.block, pendingRemoval.text); setPendingRemoval(null); }}>移除模块</button></div>
+    {pendingRemoval && <Modal title={pendingRemoval.action.itemId ? '删除此项？' : '移除这个模块？'} onClose={() => setPendingRemoval(null)}>
+      <p>「{pendingRemoval.label}」及其正文将从简历中移除。</p>
+      <div className="modal-actions"><button className="button secondary" onClick={() => setPendingRemoval(null)}>{pendingRemoval.action.itemId ? '取消' : '保留模块'}</button>
+        <button className="button danger" onClick={() => { applyAction(pendingRemoval.action, pendingRemoval.source); setPendingRemoval(null); }}>{pendingRemoval.action.itemId ? '删除此项' : '移除模块'}</button></div>
     </Modal>}
   </section>;
 }

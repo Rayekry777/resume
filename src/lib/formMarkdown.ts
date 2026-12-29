@@ -1,7 +1,7 @@
-import { SECTION_LABELS } from '../model';
 import type { ResumeDocument, ResumeProfile } from '../model';
-import { escapeValue, exportSectionLines, exportStructuredMarkdown, markdownSectionType } from './markdown';
-import { analyzeMarkdownSource, markdownLineEnding, matchMarkdownLineEndings } from './markdownSource';
+import { escapeValue, exportSectionLines, exportStructuredMarkdown } from './markdown';
+import { markdownModules } from './markdownOutline';
+import { analyzeMarkdownSource, markdownLineEnding, matchMarkdownLineEndings, withMarkdownTitle } from './markdownSource';
 
 type TextKey = keyof Omit<ResumeProfile, 'photoId' | 'extraFields'>;
 const profileKeys: Record<TextKey, string[]> = {
@@ -17,6 +17,7 @@ function patchProfile(source: string, before: ResumeProfile, after: ResumeProfil
   const analysis = analyzeMarkdownSource(source);
   const headerEnd = analysis.blocks[0]?.start ?? source.length;
   const fields = analysis.profileFields.filter(field => field.start < headerEnd);
+  const heading = /^(?:\uFEFF)?# ([^\r\n]*)/m.exec(source.slice(0, headerEnd));
   const edits: Edit[] = [], additions: string[] = [];
   const fieldLine = (key: string, value: string) => `@[${key}](${escapeValue(value)})`;
   for (const key of changed) {
@@ -24,10 +25,10 @@ function patchProfile(source: string, before: ResumeProfile, after: ResumeProfil
     const field = fields.filter(field => aliases.includes(field.key.toLowerCase())).at(-1);
     if (field) {
       edits.push({ start: field.valueStart, end: field.valueEnd, text: escapeValue(after[key]) });
-    } else if (key === 'name' && /^(?:\uFEFF)?# [^\r\n]*/.test(source)) {
-      const heading = /^(?:\uFEFF)?# ([^\r\n]*)/.exec(source)!;
-      if (after[key]) edits.push({ start: heading[0].length - heading[1].length, end: heading[0].length, text: after[key] });
-      else edits.push({ start: source.startsWith('\uFEFF') ? 1 : 0, end: heading[0].length, text: fieldLine('name', '') });
+    } else if (key === 'name' && heading && heading[1] === before.name) {
+      const end = heading.index + heading[0].length;
+      if (after[key]) edits.push({ start: end - heading[1].length, end, text: after[key] });
+      else edits.push({ start: end - heading[1].length - 2, end, text: fieldLine('name', '') });
     } else {
       additions.push(fieldLine(aliases[0], after[key]));
     }
@@ -55,6 +56,7 @@ function patchProfile(source: string, before: ResumeProfile, after: ResumeProfil
 export function syncFormMarkdown(before: ResumeDocument, after: ResumeDocument): ResumeDocument {
   if (before.markdownSource === undefined || before === after) return after;
   let source = before.markdownSource;
+  if (before.title !== after.title) source = withMarkdownTitle(source, after.title);
   if (before.profile !== after.profile) source = patchProfile(source, before.profile, after.profile);
   if (before.sections === after.sections) return source === after.markdownSource ? after : { ...after, markdownSource: source };
   const eol = markdownLineEnding(source);
@@ -71,12 +73,10 @@ export function syncFormMarkdown(before: ResumeDocument, after: ResumeDocument):
     return { ...after, markdownSource: bom + matchMarkdownLineEndings(exportStructuredMarkdown(after), source) };
   }
   if (hasUnmappedProse || outside.some(region => region.start >= start && region.fields.length)) return serialize();
+  const sectionOf = new Map(markdownModules(before, blocks).flatMap(group =>
+    group.blocks.map(block => [block, group.section.id] as const)));
   for (const [i, block] of blocks.entries()) {
-    const id = block.fields.find(field => field.key.toLowerCase() === 'sectionid')?.value;
-    const rawType = block.type === 'heading' ? block.title : block.type;
-    const type = markdownSectionType(rawType);
-    const title = block.title || (type === 'custom' ? rawType : SECTION_LABELS[type]);
-    const section = id ? sections.get(id) : before.sections.find(s => s.type === type && s.title === title);
+    const section = sections.get(sectionOf.get(block) ?? '');
     if (!section) return serialize();
     const end = blocks[i+1]?.start ?? source.length;
     chunks.set(section.id, (chunks.get(section.id) ?? '') + source.slice(block.start, end));

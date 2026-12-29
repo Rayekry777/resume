@@ -5,6 +5,7 @@ import { MAX_IMAGE_BYTES, sniffImageType } from './images';
 import { repairLegacyMarkdownProjection } from './markdown';
 
 const MAX_BACKUP_BYTES = 40 * 1024 * 1024;
+export const MAX_BACKUP_DOCUMENTS = 200;
 const MAX_BACKUP_BASE64_LENGTH = Math.ceil(MAX_BACKUP_BYTES / 3) * 4;
 export const BACKUP_TEXT_PREFIX = 'resume-backup-v1:';
 const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
@@ -13,17 +14,52 @@ const assetPathPattern = /^assets\/[a-zA-Z0-9_-]+\.(?:bin|jpg|jpeg|png|webp)$/;
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function string(value: unknown, field: string, max = 2000): string { if (typeof value !== 'string' || !value || value.length > max) throw new Error(`备份中的${field}无效`); return value; }
 
+type Files = Record<string, Uint8Array<ArrayBuffer>>;
+type BackupOptions = { signal?: AbortSignal; onProgress?: (label:string) => void };
+
+async function compress(files: Files, size: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (size < 512 * 1024 || typeof Worker === 'undefined') return zipSync(files, { level: 6 });
+  const worker = new Worker(new URL('./backup.worker.ts', import.meta.url), { type: 'module', name: 'resume-backup' });
+  let cancel: (() => void) | undefined;
+  try {
+    return await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+      cancel = () => reject(signal?.reason);
+      signal?.addEventListener('abort', cancel, { once: true });
+      worker.onmessage = event => resolve(event.data);
+      worker.onerror = worker.onmessageerror = () => reject(new Error('压缩失败，请重试或分批备份'));
+      worker.postMessage({files, limit: MAX_BACKUP_BYTES}, Object.values(files).map(bytes => bytes.buffer));
+    });
+  } finally {
+    if (cancel) signal?.removeEventListener('abort', cancel);
+    worker.terminate();
+  }
+}
+
 /** The ZIP contains editable JSON and only locally stored, referenced photos. */
-export async function exportBackup(documents?: ResumeDocument[]): Promise<Blob> {
-  const docs = (documents ?? await loadResumes(true)).map(document => validateResumeDocument(document));
-  if (docs.length > 200) throw new Error('单个备份最多包含 200 份简历，请分批备份');
-  const files: Record<string, Uint8Array> = Object.create(null) as Record<string, Uint8Array>;
+export async function exportBackup(documents?: ResumeDocument[], options: BackupOptions = {}): Promise<Blob> {
+  const source = documents ?? await loadResumes(true);
+  const { signal, onProgress } = options;
+  signal?.throwIfAborted();
+  if (source.length > MAX_BACKUP_DOCUMENTS) throw new Error('单个备份最多包含 200 份简历，请分批备份');
+  const docs: ResumeDocument[] = [];
+  let manifestSize = 0;
+  for (const document of source) {
+    const validated = validateResumeDocument(document);
+    manifestSize += JSON.stringify(validated).length;
+    if (manifestSize > MAX_MANIFEST_BYTES) throw new Error('备份内容过大，请减少简历或分批导出');
+    docs.push(validated);
+  }
+  const files: Files = Object.create(null);
   const assets: BackupPackage['assets'] = [];
   const ids = [...new Set(docs.map(document => document.profile.photoId).filter((id): id is string => Boolean(id)))];
   let totalSize = 0;
   for (const [index, id] of ids.entries()) {
+    signal?.throwIfAborted();
+    onProgress?.(`正在读取照片 ${index + 1} / ${ids.length}…`);
     const asset = await getAsset(id);
     if (!asset) throw new Error('部分简历引用的照片不存在，请重新选择照片后备份');
+    if (totalSize + asset.blob.size > MAX_UNPACKED_BYTES) throw new Error('备份内容过大，请减少简历或分批导出');
     const bytes = new Uint8Array(await asset.blob.arrayBuffer()), type = sniffImageType(bytes);
     if (!type || bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('备份照片无效，请重新选择照片');
     const path = `assets/${index}.bin`;
@@ -32,14 +68,16 @@ export async function exportBackup(documents?: ResumeDocument[]): Promise<Blob> 
   const manifest: BackupPackage = { format: 'local-resume', version: 1, createdAt: Date.now(), documents: docs, assets };
   files['manifest.json'] = strToU8(JSON.stringify(manifest)); totalSize += files['manifest.json'].byteLength;
   if (files['manifest.json'].byteLength > MAX_MANIFEST_BYTES || totalSize > MAX_UNPACKED_BYTES) throw new Error('备份内容过大，请减少简历或分批导出');
-  const bytes = zipSync(files, { level: 6 });
+  onProgress?.('正在压缩备份…');
+  const bytes = await compress(files, totalSize, signal);
+  signal?.throwIfAborted();
   if (bytes.byteLength > MAX_BACKUP_BYTES) throw new Error('备份超过 40 MB，请分批导出');
-  return new Blob([new Uint8Array(bytes)], { type: 'application/zip' });
+  return new Blob([bytes], { type: 'application/zip' });
 }
 
 /** Copyable transport for the same ZIP, including referenced local photos. */
-export async function exportBackupText(documents?: ResumeDocument[]): Promise<string> {
-  const bytes = new Uint8Array(await (await exportBackup(documents)).arrayBuffer());
+export async function exportBackupText(documents?: ResumeDocument[], options?: BackupOptions): Promise<string> {
+  const bytes = new Uint8Array(await (await exportBackup(documents, options)).arrayBuffer());
   const chunks: string[] = [];
   // Each complete chunk is divisible by three, so only the final chunk has padding.
   for (let offset = 0; offset < bytes.length; offset += 24_576) {
@@ -103,7 +141,7 @@ export async function importBackup(blob: Blob): Promise<ImportBackupResult> {
   let manifest: unknown;
   try { manifest = JSON.parse(strFromU8(files['manifest.json'])); } catch { throw new Error('备份清单不是有效的 JSON'); }
   if (!isRecord(manifest) || manifest.format !== 'local-resume' || manifest.version !== 1) throw new Error('不支持的备份格式或版本');
-  if (typeof manifest.createdAt !== 'number' || !Number.isFinite(manifest.createdAt) || !Array.isArray(manifest.documents) || manifest.documents.length > 200 || !Array.isArray(manifest.assets) || manifest.assets.length > 500) throw new Error('备份清单字段无效');
+  if (typeof manifest.createdAt !== 'number' || !Number.isFinite(manifest.createdAt) || !Array.isArray(manifest.documents) || manifest.documents.length > MAX_BACKUP_DOCUMENTS || !Array.isArray(manifest.assets) || manifest.assets.length > 500) throw new Error('备份清单字段无效');
   const warnings: string[] = [];
   const documents = manifest.documents.map(document => repairLegacyMarkdownProjection(validateResumeDocument(document, warnings)));
   const documentIds = new Set<string>();

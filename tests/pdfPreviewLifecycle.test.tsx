@@ -56,7 +56,10 @@ it('keeps the last complete page until the new raster is ready and coalesces res
     expect(load.mock.calls[1][0].worker).toBe(load.mock.calls[0][0].worker);
     expect(closeWorker).not.toHaveBeenCalled();
     expect(host.querySelector('canvas')).toBe(original);
+    expect(host.querySelector('.pdf-preview')?.getAttribute('aria-busy')).toBe('true');
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('正在更新预览');
     await act(async () => next.finish());
+    expect(host.querySelector('.pdf-preview')?.getAttribute('aria-busy')).toBe('false');
     expect(host.querySelector('canvas')).not.toBe(original);
     expect(original?.width).toBe(0);
     for (width = 610; width <= 690; width += 10) {
@@ -72,4 +75,27 @@ it('keeps the last complete page until the new raster is ready and coalesces res
   }
   expect(next.task.destroy).toHaveBeenCalledOnce();
   expect(closeWorker).toHaveBeenCalledOnce();
+});
+
+it('removes a stale raster on paint failure and can retry just that page', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('IntersectionObserver', undefined);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({} as CanvasRenderingContext2D));
+  const host = document.createElement('div'), root = createRoot(host);
+  const first = pdfPage(), next = pdfPage();
+  next.page.render.mockImplementationOnce(() => { throw new Error('failed paint'); });
+  load.mockReturnValueOnce(first.task).mockReturnValueOnce(next.task);
+  try {
+    await act(async () => root.render(<PdfPreview blob={source('first')} loading={false}/>));
+    await act(async () => first.finish());
+    expect(host.querySelector('canvas')).not.toBeNull();
+    await act(async () => root.render(<PdfPreview blob={source('second')} loading={false}/>));
+    expect(host.querySelector('canvas')).toBeNull();
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('重试');
+    await act(async () => host.querySelector('button')!.click());
+    await act(async () => next.finish());
+    expect(host.querySelector('canvas')).not.toBeNull();
+    expect(next.page.render).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[role=alert]')).toBeNull();
+  } finally { await act(async () => root.unmount()); }
 });

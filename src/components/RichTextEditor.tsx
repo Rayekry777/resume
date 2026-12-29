@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Extension } from '@tiptap/core';
@@ -19,7 +19,21 @@ const TextFormatting = Extension.create({
 });
 const safeLink = (value: string) => /^(https?:\/\/|mailto:)/i.test(value) && !/[\u0000-\u001f\u007f]/.test(value);
 
-export default function RichTextEditor({ value, onChange, label = '内容描述' }: { value: RichNode; onChange: (value: RichNode) => void; label?: string }) {
+// Older Markdown imports can contain a blank text node in an empty code fence.
+// ProseMirror accepts an empty code block, but rejects text nodes of length zero.
+function dropEmptyText(node: RichNode): RichNode {
+  if (!node.content) return node;
+  let next: RichNode[] | undefined;
+  node.content.forEach((child, index) => {
+    const normalized = child.type === 'text' && child.text === '' ? undefined : dropEmptyText(child);
+    if (normalized !== child) next ??= node.content!.slice(0, index);
+    if (next && normalized) next.push(normalized);
+  });
+  return next ? { ...node, content: next } : node;
+}
+
+export default function RichTextEditor({ value: raw, onChange, label = '内容描述' }: { value: RichNode; onChange: (value: RichNode) => void; label?: string }) {
+  const value = useMemo(() => dropEmptyText(raw), [raw]);
   const changeRef = useRef(onChange); changeRef.current = onChange;
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkValue, setLinkValue] = useState('');

@@ -1,4 +1,4 @@
-import { zipSync } from 'fflate';
+import { Zip, ZipPassThrough } from 'fflate';
 import { GlobalWorkerOptions, getDocument } from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
@@ -32,32 +32,57 @@ export async function savePdfAs(blob: Blob, title: string, chooseFile: PdfPicker
     throw error;
   }
 }
-export async function downloadPngZip(blob: Blob, title: string, onProgress?: (completed: number, total: number) => void): Promise<void> {
+export async function downloadPngZip(
+  blob: Blob, title: string, onProgress?: (completed: number, total: number) => void, signal?: AbortSignal,
+): Promise<void> {
   GlobalWorkerOptions.workerSrc = workerUrl;
+  signal?.throwIfAborted();
   const loadingTask = getDocument({ data: await blob.arrayBuffer() });
-  const pdf = await loadingTask.promise;
-  const files: Record<string, Uint8Array> = {};
+  // PNG is already compressed. Store each finished chunk outside the JS heap
+  // instead of retaining every page and making a second, contiguous ZIP copy.
+  const chunks: Blob[] = [];
+  const zip = new Zip((error, data) => {
+    if (error) throw error;
+    chunks.push(new Blob([data]));
+  });
+  const name = cleanName(title);
   try {
+    const pdf = await loadingTask.promise;
     for (let number = 1; number <= pdf.numPages; number++) {
+      signal?.throwIfAborted();
       const page = await pdf.getPage(number);
-      // A4 at 2x is readable without allocating a huge multipage bitmap on phones.
-      const viewport = page.getViewport({ scale: 2 });
       const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const context = canvas.getContext('2d', { alpha: false });
-      if (!context) throw new Error('当前浏览器无法导出图片');
-      await page.render({ canvas, canvasContext: context, viewport }).promise;
-      const image = await new Promise<Blob>((resolve, reject) => canvas.toBlob(result => result ? resolve(result) : reject(new Error('图片生成失败')), 'image/png'));
-      files[`${cleanName(title)}-${String(number).padStart(2, '0')}.png`] = new Uint8Array(await image.arrayBuffer());
-      canvas.width = 0;
-      canvas.height = 0;
-      page.cleanup();
+      try {
+        signal?.throwIfAborted();
+        const viewport = page.getViewport({ scale: 2 });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const context = canvas.getContext('2d', { alpha: false });
+        if (!context) throw new Error('当前浏览器无法导出图片');
+        const task = page.render({ canvas, canvasContext: context, viewport });
+        const cancel = () => task.cancel();
+        signal?.addEventListener('abort', cancel, { once: true });
+        try { await task.promise; }
+        finally { signal?.removeEventListener('abort', cancel); }
+        signal?.throwIfAborted();
+        const image = await new Promise<Blob>((resolve, reject) => canvas.toBlob(result => result ? resolve(result) : reject(new Error('图片生成失败')), 'image/png'));
+        const entry = new ZipPassThrough(`${name}-${String(number).padStart(2, '0')}.png`);
+        const bytes = new Uint8Array(await image.arrayBuffer());
+        signal?.throwIfAborted();
+        zip.add(entry);
+        entry.push(bytes, true);
+      } finally {
+        canvas.width = canvas.height = 0;
+        page.cleanup();
+      }
       onProgress?.(number, pdf.numPages);
-      await new Promise<void>(resolve => window.setTimeout(resolve, 0));
     }
-    const zip = zipSync(files, { level: 0 });
-    saveBlob(new Blob([zip as Uint8Array<ArrayBuffer>], { type: 'application/zip' }), `${cleanName(title)}-图片.zip`);
-  } finally { await loadingTask.destroy(); }
+    signal?.throwIfAborted();
+    zip.end();
+    saveBlob(new Blob(chunks, { type: 'application/zip' }), `${name}-图片.zip`);
+  } finally {
+    zip.terminate();
+    await loadingTask.destroy();
+  }
 }
 export const downloadPngPages = downloadPngZip;

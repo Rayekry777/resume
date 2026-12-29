@@ -206,13 +206,15 @@ function RichContent({ nodes, wrapWidth, fontSize, depth = 0, lineHeight = 1.65,
 function SectionHeading({ section, template, accent, fontSize, gap, topGap, bodyLineHeight, markdown = false }: { section: ResumeSection; template: TemplateDefinition; accent: string; fontSize: number; gap: number; topGap?: number; bodyLineHeight: number; markdown?: boolean }): React.ReactElement {
   const title = section.title || '未命名模块';
   const common = { wrap: false, minPresenceAhead: fontSize * 3.6 + gap };
-  if (markdown) return <View {...common} style={{ position: 'relative', height: MD_REFERENCE.headingHeight, marginTop: topGap ?? 0, marginBottom: gap, borderBottomWidth: MD_REFERENCE.headingBorderWidth, borderBottomColor: MD_REFERENCE.headingBorderColor }}>
+  // Keep the calibrated first baseline, but let wrapped lines grow the heading
+  // in normal flow instead of drawing over the entry below it.
+  if (markdown) return <View {...common} style={{ position: 'relative', minHeight: MD_REFERENCE.headingHeight, marginTop: topGap ?? 0, marginBottom: gap, borderBottomWidth: MD_REFERENCE.headingBorderWidth, borderBottomColor: MD_REFERENCE.headingBorderColor }}>
     <View style={{ position: 'absolute', top: MD_REFERENCE.headingStripeTop, left: 0, width: MD_REFERENCE.headingStripeWidth, height: MD_REFERENCE.headingStripeHeight, backgroundColor: accent }} />
-    <Text style={{ position: 'absolute', top: MD_REFERENCE.headingPaddingVertical - 3.8, left: MD_REFERENCE.headingPaddingLeft, right: 0, fontSize: MD_REFERENCE.headingFontSize, fontWeight: 700, color: MD_REFERENCE.bodyColor, lineHeight: `${MD_REFERENCE.headingLineHeight}pt` }}>{title}</Text>
+    <Text style={{ position: 'relative', top: MD_REFERENCE.headingPaddingVertical - 3.8, marginLeft: MD_REFERENCE.headingPaddingLeft, marginBottom: MD_REFERENCE.headingHeight - MD_REFERENCE.headingLineHeight - MD_REFERENCE.headingBorderWidth, fontSize: MD_REFERENCE.headingFontSize, fontWeight: 700, color: MD_REFERENCE.bodyColor, lineHeight: `${MD_REFERENCE.headingLineHeight}pt` }}>{title}</Text>
   </View>;
-  if (template.id === 'neat') return <View {...common} style={{ position: 'relative', height: bodyLineHeight + 2 * NEAT_REFERENCE.headingPaddingVertical, marginTop: topGap ?? NEAT_REFERENCE.headingMarginTop, marginBottom: gap, backgroundColor: tint(accent, .9) }}>
+  if (template.id === 'neat') return <View {...common} style={{ position: 'relative', paddingVertical: NEAT_REFERENCE.headingPaddingVertical, marginTop: topGap ?? NEAT_REFERENCE.headingMarginTop, marginBottom: gap, backgroundColor: tint(accent, .9) }}>
     <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, width: NEAT_REFERENCE.headingStripeWidth, backgroundColor: accent }} />
-    <Text style={{ position:'absolute', top:NEAT_REFERENCE.headingPaddingVertical - 2, left:NEAT_REFERENCE.headingPaddingHorizontal, right:0,
+    <Text style={{ position: 'relative', top: -2, marginLeft: NEAT_REFERENCE.headingPaddingHorizontal,
       fontSize: NEAT_REFERENCE.headingFontSize, fontWeight: 700, color: accent, lineHeight: `${bodyLineHeight}pt` }}>{title}</Text>
   </View>;
   return <ReferenceHeading title={title} reference={getTemplateReference(template.id)} accent={accent} gap={gap} topGap={topGap} />;
@@ -223,17 +225,17 @@ function ReferenceHeading({ title, reference, accent, gap, topGap }: { title: st
   const titleWidth = Math.max(h.tabWidth, h.stripeWidth, title.length * h.fontSize + h.textLeft * 2);
   const foreground = h.kind === 'tab' || h.kind === 'capsule' ? '#ffffff' : h.kind === 'icon' || h.kind === 'plain' ? h.color : accent;
   const iconPath = 'M3 5h18v14H3V5Zm3 4h12M6 12h8M6 15h10';
-  return <View wrap={false} minPresenceAhead={h.height + gap + h.lineHeight} style={{ position: 'relative', height: h.height, marginTop: topGap ?? reference.section.headingMarginTop, marginBottom: gap }}>
+  return <View wrap={false} minPresenceAhead={h.height + gap + h.lineHeight} style={{ position: 'relative', minHeight: h.height, marginTop: topGap ?? reference.section.headingMarginTop, marginBottom: gap }}>
     {h.borderWidth > 0 && <View style={{ position: 'absolute', bottom: 0, left: h.kind === 'icon-underline' ? h.textLeft : 0, right: 0, borderBottomWidth: h.borderWidth, borderBottomColor: accent }} />}
     {h.kind === 'stripe' && <View style={{ position: 'absolute', top: 0, left: h.stripeLeft, width: h.stripeWidth, height: h.stripeHeight, backgroundColor: accent }} />}
-    {h.kind === 'tab' && <View style={{ position: 'absolute', top: 0, left: h.stripeLeft, width: titleWidth, height: h.stripeHeight, backgroundColor: accent }} />}
-    {h.kind === 'capsule' && <View style={{ position: 'absolute', top: 0, left: 0, width: titleWidth, height: h.lineHeight, backgroundColor: accent, borderTopRightRadius: h.radius, borderBottomRightRadius: h.radius }} />}
+    {h.kind === 'tab' && <View style={{ position: 'absolute', top: 0, left: h.stripeLeft, width: titleWidth, maxWidth: '100%', bottom: h.height - h.stripeHeight, backgroundColor: accent }} />}
+    {h.kind === 'capsule' && <View style={{ position: 'absolute', top: 0, left: 0, width: titleWidth, maxWidth: '100%', bottom: h.height - h.lineHeight, backgroundColor: accent, borderTopRightRadius: h.radius, borderBottomRightRadius: h.radius }} />}
     {h.kind === 'capsule' && <View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, borderBottomWidth: reference.pointPerPixel, borderBottomColor: tint(accent, .6), borderBottomStyle: 'dotted' }} />}
     {h.kind === 'icon' && <View style={{ position: 'absolute', left: 0, top: 0, width: 24 * reference.pointPerPixel, height: 24 * reference.pointPerPixel, borderRadius: 12 * reference.pointPerPixel, backgroundColor: tint(accent, .9), padding: 5 * reference.pointPerPixel }}>
       <Svg width={14 * reference.pointPerPixel} height={14 * reference.pointPerPixel} viewBox="0 0 24 24"><Path d={iconPath} fill="none" stroke={accent} strokeWidth={1.7} /></Svg>
     </View>}
     {(h.kind === 'plain' || h.kind === 'icon-underline') && <Svg width={28 * reference.pointPerPixel} height={28 * reference.pointPerPixel} viewBox="0 0 24 24" style={{ position: 'absolute', top: 0, left: h.kind === 'plain' ? -17 * reference.pointPerPixel : 0 }}><Path d={iconPath} fill="none" stroke={h.kind === 'plain' ? '#000000' : accent} strokeWidth={1.7} /></Svg>}
-    <Text style={{ position: 'absolute', top: h.textTop, left: h.textLeft, right: 0, fontSize: h.fontSize, lineHeight: `${h.lineHeight}pt`, fontWeight: 700, color: foreground }}>{title}</Text>
+    <Text style={{ position: 'relative', top: h.textTop, marginLeft: h.textLeft, marginBottom: h.height - h.lineHeight, fontSize: h.fontSize, lineHeight: `${h.lineHeight}pt`, fontWeight: 700, color: foreground }}>{title}</Text>
   </View>;
 }
 
@@ -440,11 +442,11 @@ function NeatEntryBody({ description, wrapWidth, fontSize, lineHeight }: { descr
   </View>;
 }
 
-function Entry({ item, document, compact, sectionType, wrapWidth }: { wrapWidth?: number; item: ResumeItem; document: ResumeDocument; compact: boolean; sectionType: ResumeSection['type'] }): React.ReactElement {
+function Entry({ item, document, compact, sectionType, wrapWidth, last }: { wrapWidth?: number; item: ResumeItem; document: ResumeDocument; compact: boolean; sectionType: ResumeSection['type']; last: boolean }): React.ReactElement {
   const fontSize = clamp(document.layout.fontSize, 5, 40, 10) * (document.templateId === 'neat' && getPresentationMode(document) === 'markdown' ? MD_PRINT_SCALE : 1);
   const neat = document.templateId === 'neat';
   const lineHeight = clamp(document.layout.lineHeight, .5, 4, 1.65);
-  const neatItemPadding = 8 * NEAT_REFERENCE.pointPerPixel;
+  const neatItemPadding = last ? 0 : 8 * NEAT_REFERENCE.pointPerPixel;
   const dates = [item.startDate, item.endDate].filter(Boolean).join(item.dateSeparator ?? ' — ');
   const hasHeading = Boolean(item.title || dates);
   const metadata = [item.subtitle, item.location].filter(Boolean).join(' · ');
@@ -471,7 +473,7 @@ function Entry({ item, document, compact, sectionType, wrapWidth }: { wrapWidth?
     const titleFontSize = (sectionType === 'education' ? 16 : accentProject ? 14 : 15) * reference.pointPerPixel;
     const pageWidth = 595.28 - (document.layout.marginLeft ?? document.layout.marginHorizontal) - (document.layout.marginRight ?? document.layout.marginHorizontal);
     const entryWidth = reference.columns ? pageWidth * (narrow ? .3 : .7) - reference.columns.gap : pageWidth;
-    return <View wrap={!shortReferenceEntry(item, entryWidth, fontSize, lineHeight)} style={{ paddingBottom: reference.section.itemPaddingBottom }}>
+    return <View wrap={!shortReferenceEntry(item, entryWidth, fontSize, lineHeight)} style={{ paddingBottom: last ? 0 : reference.section.itemPaddingBottom }}>
       {hasHeading && <View minPresenceAhead={fontSize * 2.7} wrap={false} style={{ flexDirection: narrow ? 'column' : 'row', alignItems: 'flex-start', minHeight: fontSize * lineHeight }}>
         <Text style={{ fontSize: titleFontSize, fontWeight: 700, color: accentProject ? color(document.layout.accent, reference.accent) : reference.bodyColor, lineHeight: `${fontSize * lineHeight}pt`, ...(narrow ? {} : { flex: 1, paddingRight: 8 * reference.pointPerPixel }) }}>{item.title}</Text>
         {dates && <Text style={{ fontSize, lineHeight: `${fontSize * lineHeight}pt`, color: '#808080', flexShrink: 0 }}>{dates}</Text>}
@@ -524,12 +526,10 @@ function Entry({ item, document, compact, sectionType, wrapWidth }: { wrapWidth?
   </View>;
 }
 
-// Tiptap can leave a caret paragraph after a list. At the end of the document
+// Tiptap can leave a caret paragraph after a list. At the end of a column
 // even that empty line can create a new A4 page. Keep all interior spacing.
-function printableDocument(source: ResumeDocument): ResumeDocument {
-  const section = source.sections.filter(section => section.visible).at(-1);
-  const item = section?.items.at(-1);
-  if (!section || !item || item.description.type !== 'doc') return source;
+function trimLastItem(item: ResumeItem): ResumeItem {
+  if (item.description.type !== 'doc') return item;
   const blocks = item.description.content ?? [];
   let end = blocks.length;
   while (end > 0) {
@@ -539,18 +539,42 @@ function printableDocument(source: ResumeDocument): ResumeDocument {
     )) break;
     end--;
   }
-  if (end === blocks.length) return source;
+  if (end === blocks.length) return item;
+  return { ...item, description: { ...item.description, content: blocks.slice(0, end) } };
+}
 
-  const last = { ...item, description: { ...item.description, content: blocks.slice(0, end) } };
-  const updated = { ...section, items: [...section.items.slice(0, -1), last] };
-  return { ...source, sections: source.sections.map(current => current === section ? updated : current) };
+function printableContent(source: ResumeDocument, sidebar?: ResumeSection['type'][]) {
+  const visible = source.sections.filter(section => section.visible);
+  const ends = new Set([
+    visible.filter(section => sidebar?.includes(section.type)).at(-1),
+    visible.filter(section => !sidebar?.includes(section.type)).at(-1),
+  ]);
+  const lastItems = new Set<ResumeItem>();
+  const sections = visible.map(section => {
+    if (!ends.has(section)) return section;
+    const items = section.items.slice();
+    while (items.length) {
+      const last = trimLastItem(items.pop()!);
+      // An unused “add entry” row must not keep the previous item's tail alive.
+      if (![last.title, last.subtitle, last.location, last.url, last.startDate, last.endDate].some(value => value.trim())
+          && last.description.type === 'doc' && !last.description.content?.length) continue;
+      items.push(last);
+      lastItems.add(last);
+      break;
+    }
+    return { ...section, items };
+  });
+  // Filter before templates attach field labels or draw contact icons.
+  const extraFields = source.profile.extraFields?.filter(field => field.value.trim());
+  return { input: { ...source, sections, profile: { ...source.profile, extraFields } }, lastItems };
 }
 
 export function ResumePdf({ document: source, photoDataUrl }: ResumePdfProps): React.JSX.Element {
-  const input = printableDocument(source);
-  const design = getMarkdownDesign(input.templateId);
+  const design = getMarkdownDesign(source.templateId);
+  const sidebar = design?.sidebar?.sections ?? getTemplateReference(source.templateId).columns?.leftSections;
+  const { input, lastItems } = printableContent(source, sidebar);
   if (design) return <Document title={input.title || input.profile.name} author={input.profile.name} subject="个人简历" creator="简历" language="zh-CN">
-    <CatalogTemplatePage document={input} design={design} photo={photoDataUrl}
+    <CatalogTemplatePage document={input} design={design} photo={photoDataUrl} lastItems={lastItems}
       renderBody={item => <RichContent nodes={item.description?.type === 'doc' ? item.description.content : [item.description]}
         fontSize={input.layout.fontSize} lineHeight={input.layout.lineHeight} />} />
   </Document>;
@@ -569,7 +593,7 @@ export function ResumePdf({ document: source, photoDataUrl }: ResumePdfProps): R
   const template = getTemplate(document.templateId);
   const reference = getTemplateReference(template.id);
   const markdown = template.id === 'neat' && getPresentationMode(document) === 'markdown';
-  const { layout, profile } = document;
+  const { layout, profile, sections } = document;
   const accent = color(layout.accent, template.color);
   const fontSize = clamp(layout.fontSize, 5, 40, 10);
   const printScale = markdown ? MD_PRINT_SCALE : 1;
@@ -582,7 +606,6 @@ export function ResumePdf({ document: source, photoDataUrl }: ResumePdfProps): R
   const marginRight = Math.max(0, (layout.marginRight ?? legacyMargin) * printScale - originalCanvasOverflow);
   const contentIndent = clamp(layout.contentIndent ?? 0, 0, 72, 0);
   const titleTopGap = layout.titleTopGap === undefined ? undefined : clamp(layout.titleTopGap, 0, 72, 0);
-  const sections = document.sections.filter(section => section.visible);
   const renderSection = (section: ResumeSection, index: number) => {
     const leftColumn = reference.columns?.leftSections.includes(section.type);
     const width = (595.28 - marginLeft - marginRight) * (reference.columns ? leftColumn ? .3 : .7 : 1);
@@ -594,7 +617,7 @@ export function ResumePdf({ document: source, photoDataUrl }: ResumePdfProps): R
     return <View key={section.id} wrap={!shortSection} break={section.pageBreakBefore} style={{ paddingTop: spaceAbove }}>
       <SectionHeading section={section} template={template} accent={accent} fontSize={fontSize} gap={titleGap} topGap={titleTopGap} bodyLineHeight={fontSize * layout.lineHeight} markdown={markdown} />
       <View style={{ paddingLeft: contentIndent, rowGap: markdown ? MD_REFERENCE.blockMarginBottom : 0 }}>
-        {section.items.map(item => <Entry wrapWidth={template.id === 'neat' ? width - contentIndent : undefined} key={item.id} item={item} document={document} compact={template.compact} sectionType={section.type} />)}
+        {section.items.map(item => <Entry wrapWidth={template.id === 'neat' ? width - contentIndent : undefined} key={item.id} item={item} document={document} compact={template.compact} sectionType={section.type} last={lastItems.has(item)} />)}
       </View>
     </View>;
   };
