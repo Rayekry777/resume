@@ -1,0 +1,39 @@
+.pwa-status .release-trigger {
+  padding: 4px 7px;
+  min-height: 30px;
+  color: #63718d;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.pwa-status .release-trigger:is(:hover,:focus-visible,.has-release) { color: #4055ce; background: #eef1ff; }
+.pwa-status .release-trigger:focus-visible { outline: 2px solid #5669e3; }
+.release-modal .modal-content { padding: 20px 24px; }
+.release-summary, .release-options, .release-actions { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.release-summary { justify-content:space-between; }
+.release-summary span, .release-modal small { display:block; font-size:12px; color:#69768b; }
+.release-summary strong { display:block; font-size:18px; color:#263859; margin-top:4px; }
+.release-summary .button { margin-left:auto; }
+.release-status { margin-top:14px; color:#465abc; }
+.release-modal .modal-content > p { margin:10px 0; color:#56617a; }
+.release-actions { margin:12px 0; }
+.release-actions a { text-decoration:none; }
+.release-notes {
+  margin:16px 0; padding:14px 16px; max-height:min(34dvh,320px);
+  overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere;
+  background:#f6f8fd; border-radius:8px; color:#44506a; line-height:1.72;
+}
+.release-notes h3 { margin:14px 0 6px; font-size:14px; color:#25375a; }
+.release-notes p { margin:6px 0; }
+.release-notes > :first-child { margin-top:0; }
+.release-options { justify-content:space-between; border-top:1px solid var(--line); padding-top:14px; margin-top:16px; }
+.release-options label,.release-options a { display:inline-flex; align-items:center; gap:5px; min-height:30px; font-size:12px; cursor:pointer; }
+.release-options a { color:#4055ce; text-decoration:none; }
+.release-options input { accent-color:var(--primary); margin:0; }
+.release-modal small { margin-top:4px; line-height:1.65; }
+@media(max-width:480px) {
+  .release-modal .modal-content { padding:16px; }
+  .release-summary { gap:10px 16px; }
+  .release-summary .button { padding:0 9px; }
+  .release-notes { padding:12px; }
+  .reference-home .header-actions .pwa-status { gap:4px; flex-wrap:wrap; justify-content:flex-end; }
+}

@@ -163,6 +163,8 @@
 }
 
 @media (max-width: 1200px) {
+  .reference-editor .editor-pwa:has(.has-release) { display:block; position:fixed; right:12px; bottom:max(12px,env(safe-area-inset-bottom)); z-index:12; }
+  .reference-editor .editor-pwa:has(.has-release):not(:has(.pwa-update)) .pwa-status > :not(.has-release) { display:none; }
   .reference-editor .editor-pwa:has(.pwa-update) { display: block; position: fixed; right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); z-index: 12; }
   .reference-editor .editor-pwa:has(.pwa-update) .pwa-status > :not(.pwa-update) { display: none; }
   .reference-editor .pwa-status .pwa-update { min-height: 34px; padding: 0 12px; border: 1px solid #d7dcf4; border-radius: 6px; background: #fff; color: #4358c7; }

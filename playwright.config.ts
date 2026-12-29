@@ -6,7 +6,11 @@ export default defineConfig({
   timeout: 60000,
   expect: { timeout: 12000 },
   workers: 1,
-  use: { baseURL, acceptDownloads: true, viewport: { width: 1366, height: 840 } },
+  use: {
+    baseURL, acceptDownloads: true, viewport: { width: 1366, height: 840 },
+    // The update tests opt in with a simulated release. Keep other tests local.
+    storageState: { cookies: [], origins: [{ origin:baseURL, localStorage:[{name:'resume:updates:auto',value:'off'}] }] },
+  },
   webServer: { command: 'npm run preview -- --port 4387', url: baseURL, reuseExistingServer: false },
   projects: [
     { name: 'edge', use: { channel: 'msedge' } },

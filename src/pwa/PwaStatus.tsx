@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { Check, Download, LoaderCircle, WifiOff, RefreshCw } from 'lucide-react';
+import ReleaseControl, { useReleaseCheck } from './ReleaseControl';
 
 type InstallEvent = Event & { prompt(): Promise<void>; userChoice: Promise<{outcome:string}> };
 const Status = createContext<ReactNode>(null);
@@ -14,6 +15,7 @@ function afterSave(apply: () => void | Promise<void>) {
 export function PwaProvider({ children }: PropsWithChildren) {
  const [failed,setFailed]=useState(false);
  const [online,setOnline]=useState(navigator.onLine);
+ const releases=useReleaseCheck(online);
  const [install,setInstall]=useState<InstallEvent|null>(null);
  const [persistent,setPersistent]=useState<boolean|null>(null);
  const [cached,setCached]=useState(false);
@@ -36,6 +38,7 @@ export function PwaProvider({ children }: PropsWithChildren) {
  const description=`${status}${persistent===true?'，已申请持久保存':''}。${ready||cached?'清理浏览器数据会移除简历和离线资源，请定期备份。':'首次使用请保持联网。'}`;
  const value=<div className="pwa-status" aria-live="polite">
    <span className="pwa-indicator" role="img" aria-label={description} title={description}>{!online||(unavailable&&!ready&&!cached)?<WifiOff size={13}/>:ready||cached?<Check size={13}/>:<LoaderCircle size={13} className={import.meta.env.DEV?undefined:'spin'}/>}</span>
+   <ReleaseControl state={releases} siteUpdate={update}/>
    {install&&<button type="button" title="安装到设备" onClick={async()=>{setInstall(null);try{await install.prompt();await install.userChoice;}catch{console.warn('暂时无法安装应用。');}}}><Download size={13}/> 安装</button>}
    {update&&<button className="pwa-update" type="button" title="保存当前修改并更新" onClick={()=>afterSave(()=>updateServiceWorker(true))}><RefreshCw size={13}/> 更新</button>}
  </div>;
