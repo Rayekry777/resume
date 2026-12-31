@@ -29,6 +29,19 @@ async function decodeImage(blob: Blob): Promise<{ source: CanvasImageSource; wid
   } catch { URL.revokeObjectURL(objectUrl); throw new Error('无法读取这张照片，请换一张 JPG 或 PNG 图片'); }
 }
 
+/** A valid header alone cannot prove the backup contains a usable photo. */
+export async function verifyPhoto(blob: Blob) {
+  try {
+    if (await validateImageBlob(blob) !== blob.type) throw Error();
+    const image = await decodeImage(blob);
+    try {
+      if (!image.width || !image.height || image.width * image.height > 40_000_000) throw Error();
+    } finally { image.close(); }
+  } catch {
+    throw Error('备份中的照片已损坏或无法解码，未导入任何数据。');
+  }
+}
+
 /** Decode only a user-provided Blob and reduce it to a compact local portrait. */
 export async function processPhoto(file: File | Blob): Promise<ResumeAsset> {
   await validateImageBlob(file);

@@ -18,6 +18,18 @@ async function clearDatabase() {
 }
 function makeZip(manifest: unknown, files: Record<string, Uint8Array> = {}): Blob { return new Blob([new Uint8Array(zipSync({ 'manifest.json': strToU8(JSON.stringify(manifest)), ...files }))], { type: 'application/zip' }); }
 beforeEach(clearDatabase); afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+beforeEach(()=>{vi.stubGlobal('createImageBitmap',async()=>({width:1,height:1,close(){}}));});
+
+it('rejects an undecodable image even with a valid PNG signature',async()=>{
+  const doc=createResume();
+  doc.profile.photoId='photo';
+  vi.stubGlobal('createImageBitmap',async()=>{throw Error('broken png');});
+  const file=makeZip({format:'local-resume',version:1,createdAt:Date.now(),documents:[doc],
+    assets:[{id:'photo',name:'photo.png',type:'image/png',path:'assets/0.bin'}]},
+    {'assets/0.bin':png.slice(0,8)});
+  await expect(importBackup(file)).rejects.toThrow('损坏');
+  expect(await loadResumes(true)).toEqual([]);
+});
 
 describe('editable ZIP backup', () => {
   it('cancels before compression and leaves the same selection available for retry', async () => {

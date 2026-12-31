@@ -1,11 +1,13 @@
 {
   "name": "local-resume-studio",
   "private": true,
-  "version": "1.1.4",
+  "version": "1.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
+    "desktop:build": "tauri build --no-bundle --ci",
+    "desktop:release": "tauri build --bundles nsis --ci && node scripts/package-release.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run",
     "typecheck": "tsc -b --pretty false",
@@ -13,6 +15,7 @@
   },
   "dependencies": {
     "@react-pdf/renderer": "^4.9.0",
+    "@tauri-apps/api": "^2.13.0",
     "@tiptap/extension-color": "^3.0.0",
     "@tiptap/extension-text-align": "^3.0.0",
     "@tiptap/extension-text-style": "^3.0.0",
@@ -29,6 +32,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",

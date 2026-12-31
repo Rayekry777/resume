@@ -1,4 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { attachDesktop, closeDesktop } from './desktop/platform';
+import { getDatabase } from './lib/storage';
+import { capture, fullBackupLimit, fullCounts, parseFullBackup, serialize, verifyAndRestore } from './desktop/snapshot';
 import { ArrowDownToLine, ArrowRight, Check, ChevronLeft, ChevronRight, Code2, Copy, FileArchive, FileText, FolderOpen, History, Import, LayoutGrid, LoaderCircle, PenLine, Plus, RotateCcw, Search, ShieldCheck, SlidersHorizontal, Star, Trash2, Upload, X } from 'lucide-react';
 import type { ResumeDocument, ResumeSnapshot, TemplateDefinition } from './model';
 import { getPresentationMode } from './model';
@@ -76,12 +79,14 @@ export default function App() {
   const [booting,setBooting]=useState(true);
   const [fatalError,setFatalError]=useState('');
   const [saveState,setSaveState]=useState<SaveState>('saved');
+  const [exitFailure,setExitFailure]=useState(false);
   const [favorites,setFavorites]=useState<string[]>([]);
   const [lastBackup,setLastBackup]=useState(0);
   const [libraryTab,setLibraryTab]=useState<'resumes'|'favorites'|'trash'>('resumes');
   const [creationTab,setCreationTab]=useState<'templates'|'markdown'|'import'>('templates');
   const [toast,setToast]=useState<Toast|null>(null);
   const [busy,setBusy]=useState('');
+  const operations=useRef({busy:false});
   const [backupTask,setBackupTask]=useState<AbortController|null>(null);
   const [navigating,setNavigating]=useState(false);
   const [preview,setPreview]=useState<{ template: TemplateDefinition; mode: TemplateMode; withExample: boolean } | null>(null);
@@ -95,11 +100,14 @@ export default function App() {
   const [historyOpen,setHistoryOpen]=useState(false);
   const [snapshots,setSnapshots]=useState<ResumeSnapshot[]>([]);
   const [storageInfo,setStorageInfo]=useState(false);
+  const [fullFile,setFullFile]=useState<{raw:string;counts:string}|null>(null);
+  const [restored,setRestored]=useState('');
   const [backupChoice,setBackupChoice]=useState<BackupChoice|null>(null);
   const [detached,setDetached]=useState<{draft:ResumeDocument;cached:boolean}|null>(null);
   const awaitingDecision=useRef(false);
   const [importTextOpen,setImportTextOpen]=useState(false);
   const [importText,setImportText]=useState('');
+  operations.current.busy=!!(busy||backupTask||navigating||booting||rename||importTextOpen);
   const fileInput=useRef<HTMLInputElement>(null);
   const latest=useRef<ResumeDocument|null>(null);
   const dirty=useRef(false);
@@ -178,6 +186,46 @@ export default function App() {
     saving.current=operation;
     try{await operation;}finally{saving.current=null;}
   },[notify,requestPersistence,handleDeleted]);
+
+  useEffect(()=>attachDesktop(async()=>{
+    if(operations.current.busy||runningTask.current)throw Error('请先完成当前操作。');
+    const id=latest.current?.id;
+    await flush();
+    if(dirty.current||awaitingDecision.current||id!==latest.current?.id)throw Error('内容已变化，请先确认保存结果。');
+  },message=>{
+    if(dirty.current&&!operations.current.busy&&!runningTask.current&&!awaitingDecision.current){
+      setToast(null);
+      setExitFailure(true);
+    }else notify(message,true);
+  }),[flush,notify]);
+
+  async function discardAndClose(){
+    if(runningTask.current||saving.current||awaitingDecision.current)return;
+    clearTimeout(saveTimer.current);
+    const wasDirty=dirty.current;
+    dirty.current=false;
+    try{await closeDesktop();}
+    catch{
+      dirty.current=wasDirty;
+      notify('关闭失败，修改仍保留在窗口中。',true);
+    }
+  }
+
+  function rescueDraft(){
+    const doc=latest.current;
+    if(!doc)return;
+    void run('正在下载草稿…',async()=>{
+      if(overSourceLimit(doc)){downloadRawText(doc);return;}
+      try{
+        const {exportBackup}=await import('./lib/backup');
+        const blob=await exportBackup([doc]);
+        downloadFile(blob,`${cleanFilename(doc.title)}-未保存草稿.resume.zip`);
+      }catch{
+        downloadRawText(doc);
+        notify('未能生成可编辑备份，已改为下载原文，请检查文件。',true);
+      }
+    });
+  }
 
   const updateDocument=useCallback((update:(doc:ResumeDocument)=>ResumeDocument)=>{
     if(!latest.current||awaitingDecision.current)return;
@@ -440,6 +488,44 @@ export default function App() {
     });
   }
   async function importFile(file?:File){if(!file)return;await run('正在本机读取文件…',async()=>{await flush();if(/\.(md|markdown|txt)$/i.test(file.name)){const parsed=parseMarkdown(await readMarkdownFile(file),file.name.replace(/\.[^.]+$/,''));const saved=await saveResume(parsed.document);await refreshDocuments();notify(parsed.warnings.length?`已导入。${parsed.warnings.join(' ')}`:'Markdown 已导入，可继续编辑。');await navigate('editor',saved.id);}else{const {importBackup}=await import('./lib/backup');const imported=await importBackup(file);await refreshDocuments();notify(imported.warnings.length?`已恢复 ${imported.documents.length} 份简历。${imported.warnings.join(' ')}`:`已恢复 ${imported.documents.length} 份简历，原有内容不会被覆盖。`);const first=imported.documents.find(d=>!d.deletedAt);if(first)await navigate('editor',first.id);}requestPersistence();});if(fileInput.current)fileInput.current.value='';}
+  async function fullExport(){
+    setStorageInfo(false);
+    await run('正在生成完整备份…',async()=>{
+      await flush();
+      const backupAt=Date.now();
+      const data=await capture(await getDatabase(),localStorage);
+      data.settings=data.settings.filter(s=>s.key!=='lastBackupAt');
+      data.settings.push({key:'lastBackupAt',value:backupAt});
+      const raw=serialize(data);
+      parseFullBackup(raw);
+      downloadFile(new Blob([raw],{type:'application/json'}),`简历完整备份-${new Date().toISOString().slice(0,10)}.resume.full.json`);
+      setLastBackup(backupAt);
+      try{await setSetting('lastBackupAt',backupAt);}
+      catch{notify('完整备份已生成，但未能记录备份时间，请检查下载文件。',true);return;}
+      notify(fullCounts(data));
+    });
+  }
+  async function chooseFile(file?:File){
+    if(!file||!file.name.toLowerCase().endsWith('.json'))return importFile(file);
+    if(fileInput.current)fileInput.current.value='';
+    await run('正在检查完整备份…',async()=>{
+      if(file.size>fullBackupLimit)throw Error('完整备份不能超过 128 MB。');
+      const raw=await file.text();
+      const counts=fullCounts(parseFullBackup(raw));
+      setFullFile({raw,counts});
+    });
+  }
+  async function fullImport(){
+    if(!fullFile)return;
+    const raw=fullFile.raw;
+    setFullFile(null);
+    await run('正在恢复并核对数据…',async()=>{
+      await flush();
+      const counts=await verifyAndRestore(raw,await getDatabase(),localStorage);
+      requestPersistence();
+      setRestored(counts);
+    });
+  }
   async function importPastedContent(){await run('正在导入…',async()=>{
     await flush();let first:ResumeDocument|undefined;let message='';
     const {BACKUP_TEXT_PREFIX,importBackupText}=await import('./lib/backup');
@@ -488,7 +574,28 @@ export default function App() {
         </section>
       </div></main>
     </div>}
-    <input ref={fileInput} hidden type="file" accept=".zip,.md,.markdown,.txt" data-testid="import-file" onChange={e=>void importFile(e.target.files?.[0])}/>
+    <input ref={fileInput} hidden type="file" accept=".zip,.md,.markdown,.txt,.json" data-testid="import-file" onChange={e=>void chooseFile(e.target.files?.[0])}/>
+    {exitFailure&&<Modal title="修改尚未保存" onClose={()=>setExitFailure(false)}>
+      <p>保存失败。可以继续编辑或重试保存。放弃修改会丢失本次未保存的内容，请先确认草稿已下载。</p>
+      <div className="modal-actions" style={{flexWrap:'wrap'}}>
+        <button className="button secondary" onClick={()=>setExitFailure(false)}>继续编辑</button>
+        <button className="button secondary" onClick={rescueDraft}>下载草稿</button>
+        <button className="button primary" onClick={()=>{setExitFailure(false);void window.__resumeClose?.();}}>重试保存并关闭</button>
+        <button className="text-button" onClick={()=>void discardAndClose()}>放弃修改并关闭</button>
+      </div>
+    </Modal>}
+    {fullFile&&<Modal title="恢复完整备份" onClose={()=>setFullFile(null)}>
+      <div className="storage-explanation">
+        <p>{fullFile.counts}</p>
+        <p>仅可导入空库。请先关闭其他简历窗口，确认文件来自可信来源。</p>
+        <button className="button primary full-width" onClick={()=>void fullImport()}>确认恢复</button>
+        <button className="button secondary full-width" onClick={()=>setFullFile(null)}>取消</button>
+      </div>
+    </Modal>}
+    {restored&&<Modal title="恢复完成，数据核对一致" onClose={()=>window.location.reload()}>
+      <div className="storage-explanation"><p>{restored}</p>
+      <button className="button primary full-width" onClick={()=>window.location.reload()}>打开我的简历</button></div>
+    </Modal>}
     {toast&&<div className={`toast ${toast.error?'toast-error':''}`} role={toast.error?'alert':'status'}>{toast.error?<ShieldCheck size={18}/>:<Check size={18}/>}<span>{toast.message}</span><button className="icon-button" aria-label="关闭提示" onClick={()=>setToast(null)}><X size={15}/></button></div>}
     {switchTemplates&&activeDocument&&<div inert={!!previewTemplate} aria-hidden={previewTemplate?true:undefined} style={{visibility:previewTemplate?'hidden':undefined}}>
       <Modal title="切换模板风格" wide onClose={()=>setSwitchTemplates(false)} className="template-picker-modal">
@@ -527,7 +634,7 @@ export default function App() {
     </Modal>}
     {historyOpen&&<Modal title="本地历史记录" onClose={()=>setHistoryOpen(false)}><div className="history-list">{snapshots.length?snapshots.map(snapshot=><div className="history-row" key={snapshot.id}><span className="history-icon"><History size={18}/></span><div><strong>{formatDate(snapshot.createdAt)}</strong><span>{snapshot.document.title} · {getTemplate(snapshot.document.templateId).name}</span></div><button className="button secondary small-button" onClick={()=>void recoverSnapshot(snapshot.id)}><RotateCcw size={14}/>恢复</button></div>):<div className="empty-state"><History size={28}/><p>暂无历史记录</p></div>}</div></Modal>}
     {backupChoice&&<BackupSelection {...backupChoice} onClose={()=>setBackupChoice(null)} onNotify={notify}/>}
-    {storageInfo&&<Modal title="本地数据" onClose={()=>setStorageInfo(false)}><div className="storage-explanation">{lastBackup>0&&<p>上次生成全部备份 · {formatDate(lastBackup)}</p>}<p>清除浏览器数据或更换设备前，请先备份。</p><button className="button primary full-width" disabled={!documents.length} onClick={()=>void backup()}><ArrowDownToLine size={16}/>下载备份</button><button className="button secondary full-width" disabled={!documents.length} onClick={()=>{setStorageInfo(false);setBackupChoice({docs:documents});}}>选择备份</button><button className="button secondary full-width" disabled={!documents.length} onClick={()=>void backup(false,true)}><Copy size={16}/>复制备份</button><button className="button secondary full-width" onClick={()=>{setStorageInfo(false);setImportTextOpen(true);}}><Import size={16}/>粘贴恢复</button></div></Modal>}
+    {storageInfo&&<Modal title="本地数据" onClose={()=>setStorageInfo(false)}><div className="storage-explanation">{lastBackup>0&&<p>上次生成全部备份 · {formatDate(lastBackup)}</p>}<p>完整备份包含回收站、照片、历史记录和设置。请先在其他窗口保存修改，换设备或安装桌面版后用「导入恢复」打开文件。</p><button className="button primary full-width" disabled={!documents.length} onClick={()=>void fullExport()}><ArrowDownToLine size={16}/>导出完整备份</button><p>普通 ZIP 备份只含简历和当前照片，可追加导入。</p><button className="button secondary full-width" disabled={!documents.length} onClick={()=>void backup()}><ArrowDownToLine size={16}/>下载备份</button><button className="button secondary full-width" disabled={!documents.length} onClick={()=>{setStorageInfo(false);setBackupChoice({docs:documents});}}>选择备份</button><button className="button secondary full-width" disabled={!documents.length} onClick={()=>void backup(false,true)}><Copy size={16}/>复制备份</button><button className="button secondary full-width" onClick={()=>{setStorageInfo(false);setImportTextOpen(true);}}><Import size={16}/>粘贴恢复</button></div></Modal>}
     {importTextOpen&&<Modal title="粘贴内容" wide onClose={()=>setImportTextOpen(false)}><textarea className="markdown-input" aria-label="导入内容" placeholder="Markdown 或简历备份" value={importText} onChange={e=>setImportText(e.target.value)}/><div className="modal-actions"><button className="button secondary" onClick={()=>setImportTextOpen(false)}>取消</button><button className="button primary" disabled={!importText.trim()} onClick={()=>void importPastedContent()}><Import size={16}/>导入并编辑</button></div></Modal>}
   </div>{(busy||navigating)&&<div className="operation-shield" role="status"><div className="busy-indicator"><LoaderCircle className="spin" size={17}/>{busy||'正在保存并切换…'}{backupTask&&<button className="text-button" onClick={()=>backupTask.abort()}>取消</button>}</div></div>}</>;
 }

@@ -12,3 +12,9 @@ test-results/
 tmp/
 output/
 .DS_Store
+
+src-tauri/target/
+src-tauri/gen/
+*.key
+*.key.pub
+*.pfx

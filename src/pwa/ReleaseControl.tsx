@@ -7,6 +7,7 @@ import {
   preferences, readSetting, releasesUrl, writeSetting,
 } from './releases';
 import './updates.css';
+import { desktop, installUpdate } from '../desktop/platform';
 
 // Keep the request independent of editor data and share it across all views.
 export function useReleaseCheck(online: boolean) {
@@ -101,6 +102,8 @@ export default function ReleaseControl({ state, siteUpdate }: {
   state: ReturnType<typeof useReleaseCheck>; siteUpdate: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [updating,setUpdating]=useState(false);
+  const [updateError,setUpdateError]=useState('');
   const { latest, auto, toggleAuto, ignored, ignore, temporary, online, checking, check, error } = state;
   const newer = latest && isNewer(latest.version);
   const muted = newer && ignored === latest.version;
@@ -126,9 +129,14 @@ export default function ReleaseControl({ state, siteUpdate }: {
       </div>
       <div className="release-status" role="status">{status}</div>
       {siteUpdate && <p>当前站点已准备好更新。关闭此窗口，点击「更新」保存修改并刷新。</p>}
-      {newer && <p>{url ? '自行部署时，请先备份简历，再解压部署包并替换原站点文件，保持站点地址不变。' : '静态部署包暂未上传，请稍后再检查。'}</p>}
+      {newer && !desktop && <p>{url ? '自行部署时，请先备份简历，再解压部署包并替换原站点文件，保持站点地址不变。' : '静态部署包暂未上传，请稍后再检查。'}</p>}
+      {desktop&&updateError&&<p role="alert">{updateError}</p>}
       {newer && <div className="release-actions">
-        {url && online && <a className="button primary" href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"><Download size={15}/>下载静态部署包</a>}
+        {desktop?<button className="button primary" disabled={!online||updating} onClick={()=>{
+          setUpdateError('');setUpdating(true);
+          void installUpdate(latest.version).catch(e=>setUpdateError(String(e))).finally(()=>setUpdating(false));
+        }}><Download size={15}/>{updating?'正在下载并核验…':'立即更新'}</button>:
+        url && online && <a className="button primary" href={url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"><Download size={15}/>下载静态部署包</a>}
         <button type="button" className="text-button" onClick={() => ignore(muted ? '' : latest.version)}>{muted ? '恢复版本提醒' : '忽略此版本'}</button>
       </div>}
       {latest && <ReleaseNotes body={latest.notes}/>}

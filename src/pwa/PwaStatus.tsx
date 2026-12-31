@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type PropsWithChildren,
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { Check, Download, LoaderCircle, WifiOff, RefreshCw } from 'lucide-react';
 import ReleaseControl, { useReleaseCheck } from './ReleaseControl';
+import { desktop } from '../desktop/platform';
 
 type InstallEvent = Event & { prompt(): Promise<void>; userChoice: Promise<{outcome:string}> };
 const Status = createContext<ReactNode>(null);
@@ -13,6 +14,21 @@ function afterSave(apply: () => void | Promise<void>) {
 
 // Keep one registration and one install prompt alive when moving between the library and editor.
 export function PwaProvider({ children }: PropsWithChildren) {
+ return desktop?<DesktopProvider>{children}</DesktopProvider>:<WebProvider>{children}</WebProvider>;
+}
+
+function DesktopProvider({children}:PropsWithChildren){
+ const [online,setOnline]=useState(navigator.onLine);
+ const state=useReleaseCheck(online);
+ useEffect(()=>{
+   const change=()=>setOnline(navigator.onLine);
+   window.addEventListener('online',change);window.addEventListener('offline',change);
+   return ()=>{window.removeEventListener('online',change);window.removeEventListener('offline',change);};
+ },[]);
+ return <Status.Provider value={<div className="pwa-status"><ReleaseControl state={state} siteUpdate={false}/></div>}>{children}</Status.Provider>;
+}
+
+function WebProvider({ children }: PropsWithChildren) {
  const [failed,setFailed]=useState(false);
  const [online,setOnline]=useState(navigator.onLine);
  const releases=useReleaseCheck(online);

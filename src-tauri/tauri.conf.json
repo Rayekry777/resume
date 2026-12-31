@@ -1,0 +1,29 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "简历",
+  "version": "1.2.0",
+  "identifier": "com.rayekry777.resume",
+  "build": { "frontendDist": "../dist", "beforeBuildCommand": "npm run build" },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost blob: data: https://api.github.com/repos/Rayekry777/resume/releases/latest; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "nsis": { "languages": ["SimpChinese"], "installMode": "currentUser", "installerHooks": "hooks.nsh" }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg3RDMzQkQ2NTFFMUVBRTgKUldUbzZ1RlIxanZUaDdJcmV3c0hzWHNWS2ttS1RUeFE0dTJ0aUs2RFlaVnBwMmVNQVNhVUkyZ3EK",
+      "endpoints": ["https://github.com/Rayekry777/resume/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

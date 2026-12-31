@@ -13,6 +13,7 @@ const maxBase64Length = Math.ceil(maxBackupBytes / 3) * 4;
 const textEnvelope = (bytes: Uint8Array) => BACKUP_TEXT_PREFIX + Buffer.from(bytes).toString('base64');
 
 beforeEach(async () => {
+  vi.stubGlobal('createImageBitmap',async()=>({width:1,height:1,close(){}}));
   await loadResumes(true);
   const db = await openDB('local-resume-studio', 1);
   const tx = db.transaction(['resumes', 'snapshots', 'assets', 'settings'], 'readwrite');

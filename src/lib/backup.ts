@@ -1,7 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { BackupPackage, ResumeAsset, ResumeDocument } from '../model';
 import { getAsset, importDocuments, loadResumes, validateResumeDocument } from './storage';
-import { MAX_IMAGE_BYTES, sniffImageType } from './images';
+import { MAX_IMAGE_BYTES, sniffImageType, verifyPhoto } from './images';
 import { repairLegacyMarkdownProjection } from './markdown';
 
 const MAX_BACKUP_BYTES = 40 * 1024 * 1024;
@@ -155,7 +155,9 @@ export async function importBackup(blob: Blob): Promise<ImportBackupResult> {
     const bytes = files[path], type = sniffImageType(bytes);
     if (!type || type !== declaredType || !bytes.byteLength || bytes.byteLength > MAX_IMAGE_BYTES) throw new Error('备份中的照片格式无效，仅支持 JPG、PNG 和 WebP');
     const id = crypto.randomUUID(); assetIds.set(oldId, id); paths.add(path);
-    assets.push({ id, name, createdAt: Date.now(), blob: new Blob([new Uint8Array(bytes)], { type }) });
+    const blob = new Blob([new Uint8Array(bytes)], { type });
+    await verifyPhoto(blob);
+    assets.push({ id, name, createdAt: Date.now(), blob });
   }
   for (const document of documents) {
     if (!document.profile.photoId) continue;

@@ -40,7 +40,10 @@ function notifyChange(store: StorageChange['store'], key?: string): void {
 }
 export function subscribeChanges(callback: (change: StorageChange) => void): () => void { ensureChannel(); listeners.add(callback); return () => { listeners.delete(callback); }; }
 
-function getDatabase(): Promise<IDBPDatabase<ResumeDB>> {
+export function announceRestore() {
+  notifyChange('all');
+}
+export function getDatabase(): Promise<IDBPDatabase<ResumeDB>> {
   if (!databasePromise) {
     databasePromise = openDB<ResumeDB>(DB_NAME, 1, {
       upgrade(db) {

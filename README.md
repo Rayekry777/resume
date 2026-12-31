@@ -1,19 +1,43 @@
 # 简历
 
-简历 1.1 是一个纯前端中文简历编辑器，内置 37 个模板入口，支持表单和 Markdown 双向编辑、A4 实时预览、PDF 导出和可编辑备份。简历与照片保存在浏览器里，排版和导出也在本机完成。
+简历 1.2.0 提供 Windows 桌面版和静态网页版。两个版本共用表单、Markdown 编辑器、模板和 PDF 排版引擎，分别在本机保存数据。
+
+## Windows 桌面版
+
+下载 [Windows x64 安装包](https://github.com/Rayekry777/resume/releases/download/v1.2.0/resume-1.2.0-x64-setup.exe)，可用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照 [发布页](https://github.com/Rayekry777/resume/releases/tag/v1.2.0) 的 `SHA256SUMS.txt`。安装包有 Tauri 更新签名，尚无 Windows 发布者签名。首次安装缺少 WebView2 时需联网补齐。安装后双击「简历」即可使用，无需安装 Node.js、Chrome 或插件。
+
+- 再次双击唤醒原窗口，按 `Ctrl+N` 打开新窗口。最后一个窗口关闭后应用退出并释放 `127.0.0.1:4173`。端口被占用时请先检查占用程序，不要改端口或结束无关进程。
+- 关闭时若保存失败，请先下载草稿，确认文件可用后重试保存或继续编辑。选择「放弃修改并关闭」会丢弃尚未保存的修改。
+- 在「版本与更新」中查看说明并选择「立即更新」。安装前校验更新包签名、等待所有窗口保存并将恢复文件写入 `%LOCALAPPDATA%\com.rayekry777.resume\recovery`。断网时可继续编辑与导出。
+
+### 从原网页版手动恢复
+
+1. 在原浏览器中保存全部修改并下载一份「备份全部」ZIP，保留原应用。若已有同名桌面快捷方式，先把旧快捷方式移到备份文件夹，方便回退。
+2. 安装并打开桌面版，先不要创建简历。使用原 Chrome 用户配置打开原站点。若原地址是 `http://127.0.0.1:4173/`，保持桌面版运行即可访问同地址的新版网页。原网页显示旧版本时，保存后点「更新」，确认版本号。
+3. 在原网页首页选择「本地数据 → 导出完整备份」，保存 `.resume.full.json`。文件包含在用简历、回收站、历史、照片、收藏和更新偏好，未加密，请妥善保管。单文件上限为 128 MB。
+4. 在桌面版首页选择「导入恢复」，选中完整备份，核对数量后确认恢复。目标库不能已有简历、回收站记录、照片或历史。单独存在的模板收藏会合并保留。看到核对通过后打开简历并检查历史和导出。原库继续保留，两边不会同步。
+
+只有旧版 `.resume.zip` 时也能用「导入恢复」追加简历和当前照片。ZIP 不含历史和设置，同一批数据请勿先导入 ZIP 再恢复完整备份。首页的备份时间记录生成文件并发起下载的时间，请在磁盘上确认下载成功。
 
 ## 技术栈
 
 | 模块 | 技术 |
 | --- | --- |
 | 界面与构建 | React 19、TypeScript、Vite |
+| Windows 客户端 | Rust、Tauri 2、WebView2、NSIS，内置只读静态服务 |
 | 编辑 | Tiptap 富文本、自定义 Markdown 解析与源码编辑 |
 | 本地数据 | IndexedDB（idb），支持自动保存、历史版本和跨标签页冲突处理 |
 | PDF 与图片 | React PDF 在 Web Worker 中生成 PDF，PDF.js 渲染同一份文件，支持逐页导出 PNG |
 | 备份与离线 | fflate 打包 ZIP，vite-plugin-pwa 和 Workbox 缓存应用、模板及本地中文字体 |
 | 测试 | Vitest、jsdom、fake-indexeddb、Playwright |
 
-## 本地运行
+## 桌面版构建
+
+在 Windows x64 安装 Rust MSVC 工具链、Visual Studio C++ 构建工具、Windows SDK、WebView2 和 Node.js。运行 `npm ci`、`npm run desktop:build` 生成本地可执行文件。运行 `cargo test --release --manifest-path src-tauri/Cargo.toml` 检查本机服务。
+
+发布构建使用与客户端公钥匹配的 `TAURI_SIGNING_PRIVATE_KEY` 和对应密码环境变量，运行 `npm run desktop:release`。在 `output/v版本号/` 核验安装包、签名、静态 ZIP、SHA256SUMS.txt 和 latest.json。GitHub Release 的标签和附件名须与清单一致，私钥请离线备份并禁止提交。
+
+## 网页版本地运行
 
 使用 Node.js 22.13+（22.x）或 24 LTS。在项目目录执行：
 
